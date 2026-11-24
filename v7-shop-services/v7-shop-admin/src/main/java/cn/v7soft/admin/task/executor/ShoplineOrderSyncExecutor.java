@@ -77,8 +77,17 @@ public class ShoplineOrderSyncExecutor {
                     } catch (Exception e) {
                         log.error("Shopline auto sync website failed: websiteId={}, handle={}",
                                 website.getId(), website.getHandle(), e);
+                    }
+                    try {
+                        if (Boolean.TRUE.equals(website.getSyncAbandonedCheckouts())) {
+                            TenantContext.silent();
+                            thirdPartyWebsiteService.syncAbandonedCheckoutsAutomatically(website);
+                        }
+                    } catch (Exception e) {
+                        log.warn("SHOPLINE abandoned checkout sync failed: websiteId={}, handle={}",
+                                website.getId(), website.getHandle(), e);
                     } finally {
-                        TenantContext.restore();
+                        TenantContext.clear();
                     }
                 }));
             }

@@ -19,10 +19,19 @@ import java.time.LocalDateTime;
  * @param returnOrigin ADMIN 票据回跳的后台 origin
  * @param pendingToken STORE 票据在回调后写入的待绑定 token
  * @param createdAt    创建时间
+ * @param syncAbandonedCheckouts 商城的弃单同步设置，null 表示未指定
  */
 public record ShopifyInstallTicket(String nonce, TicketType type, String handle, Long companyId, Long userId,
                                    String nickName, CurrencyMode currencyMode, Long websiteId, String returnOrigin,
-                                   ShopifyTokenService.ExchangedToken pendingToken, LocalDateTime createdAt) {
+                                   ShopifyTokenService.ExchangedToken pendingToken, LocalDateTime createdAt,
+                                   Boolean syncAbandonedCheckouts) {
+
+    public ShopifyInstallTicket(String nonce, TicketType type, String handle, Long companyId, Long userId,
+                                String nickName, CurrencyMode currencyMode, Long websiteId, String returnOrigin,
+                                ShopifyTokenService.ExchangedToken pendingToken, LocalDateTime createdAt) {
+        this(nonce, type, handle, companyId, userId, nickName, currencyMode, websiteId, returnOrigin,
+                pendingToken, createdAt, null);
+    }
 
     public enum TicketType {
         /** 后台「重新连接」已有记录发起 */
@@ -41,7 +50,7 @@ public record ShopifyInstallTicket(String nonce, TicketType type, String handle,
      */
     public ShopifyInstallTicket withNonce(String newNonce) {
         return new ShopifyInstallTicket(newNonce, type, handle, companyId, userId, nickName, currencyMode, websiteId,
-                returnOrigin, pendingToken, createdAt);
+                returnOrigin, pendingToken, createdAt, syncAbandonedCheckouts);
     }
 
     /**
@@ -49,6 +58,6 @@ public record ShopifyInstallTicket(String nonce, TicketType type, String handle,
      */
     public ShopifyInstallTicket withPendingToken(ShopifyTokenService.ExchangedToken token) {
         return new ShopifyInstallTicket(nonce, type, handle, companyId, userId, nickName, currencyMode, websiteId,
-                returnOrigin, token, createdAt);
+                returnOrigin, token, createdAt, syncAbandonedCheckouts);
     }
 }

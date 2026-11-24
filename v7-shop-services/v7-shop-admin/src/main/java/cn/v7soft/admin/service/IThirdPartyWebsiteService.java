@@ -43,4 +43,8 @@ public interface IThirdPartyWebsiteService extends IBaseDataRangeService<ThirdPa
      * 更新商城的上次手动同步时间
      */
     void updateLastManualSyncTime(Long websiteId);
+
+    int syncAbandonedCheckouts(SyncThirdPartyOrdersRequest request);
+
+    void syncAbandonedCheckoutsAutomatically(ThirdPartyWebsite website);
 }

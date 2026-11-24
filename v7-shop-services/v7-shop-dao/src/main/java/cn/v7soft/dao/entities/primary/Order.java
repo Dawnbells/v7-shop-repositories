@@ -215,6 +215,10 @@ public class Order extends BaseDataRangeEntity {
     @Column(name = "is_platform_cancelled")
     private Boolean platformCancelled = false;
 
+    @Column(name = "is_abandoned_checkout")
+    @Builder.Default
+    private Boolean abandonedCheckout = false;
+
     /**
      * 首次同步到来源平台已取消的时间
      */

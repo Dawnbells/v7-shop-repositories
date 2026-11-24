@@ -9,6 +9,7 @@ import cn.v7soft.dao.enums.WebsiteTypeEnum;
 import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDateTime;
 import java.util.List;
@@ -41,6 +42,15 @@ public interface ThirdPartyWebsiteRepository extends BaseRepository<ThirdPartyWe
     @Query("UPDATE ThirdPartyWebsite w SET w.lastCancelCheckTime = :checkTime, w.cancelCheckPageInfo = :pageInfo WHERE w.id = :id")
     void updateCancelCheckProgress(@Param("id") Long id, @Param("checkTime") LocalDateTime checkTime,
                                    @Param("pageInfo") String pageInfo);
+
+    @Modifying
+    @Transactional
+    @Query("""
+            UPDATE ThirdPartyWebsite w SET w.lastAbandonedCheckoutSyncTime = :time
+            WHERE w.id = :id AND w.syncAbandonedCheckouts = true
+              AND (w.lastAbandonedCheckoutSyncTime IS NULL OR w.lastAbandonedCheckoutSyncTime < :time)
+            """)
+    void updateLastAbandonedCheckoutSyncTime(@Param("id") Long id, @Param("time") LocalDateTime time);
 
     List<ThirdPartyWebsite> findByStatusAndAuthStatusAndWebsiteType(StatusEnum status, ThirdPartyAuthStatusEnum authStatus, WebsiteTypeEnum websiteType);
 

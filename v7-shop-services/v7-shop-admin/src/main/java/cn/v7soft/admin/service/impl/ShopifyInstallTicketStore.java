@@ -52,7 +52,8 @@ public class ShopifyInstallTicketStore {
         String nonce = newNonce();
         ShopifyInstallTicket toSave = new ShopifyInstallTicket(nonce, ticket.type(), ticket.handle(), ticket.companyId(),
                 ticket.userId(), ticket.nickName(), ticket.currencyMode(), ticket.websiteId(), ticket.returnOrigin(),
-                ticket.pendingToken(), ticket.createdAt() != null ? ticket.createdAt() : LocalDateTime.now());
+                ticket.pendingToken(), ticket.createdAt() != null ? ticket.createdAt() : LocalDateTime.now(),
+                ticket.syncAbandonedCheckouts());
         redisTemplate.opsForValue().set(key(nonce), toJson(toSave), ttl);
         return nonce;
     }

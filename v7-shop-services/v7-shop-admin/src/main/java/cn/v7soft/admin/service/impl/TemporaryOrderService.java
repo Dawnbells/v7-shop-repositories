@@ -107,6 +107,11 @@ public class TemporaryOrderService extends BaseDataRangeService<TemporaryOrder, 
 
         boolean created = existed.isEmpty();
         TemporaryOrder temporaryOrder = existed.orElseGet(() -> TemporaryOrder.builder().build());
+        if (!created && Boolean.TRUE.equals(request.getAbandonedCheckout())
+                && temporaryOrder.getOriginUpdatedAt() != null && request.getOriginUpdatedAt() != null
+                && !request.getOriginUpdatedAt().isAfter(temporaryOrder.getOriginUpdatedAt())) {
+            return false;
+        }
         fillTemporaryOrder(temporaryOrder, request, owner);
         saveAndFlush(temporaryOrder);
 
@@ -187,6 +192,7 @@ public class TemporaryOrderService extends BaseDataRangeService<TemporaryOrder, 
         }
         temporaryOrder.setOwner(owner);
         temporaryOrder.setCustomerCancelled(Boolean.TRUE.equals(request.getCustomerCancelled()));
+        temporaryOrder.setAbandonedCheckout(Boolean.TRUE.equals(request.getAbandonedCheckout()));
         if (request.getOriginUpdatedAt() != null) {
             temporaryOrder.setOriginUpdatedAt(request.getOriginUpdatedAt());
         }
@@ -216,6 +222,7 @@ public class TemporaryOrderService extends BaseDataRangeService<TemporaryOrder, 
             order.setPlatform(latestOrder.getPlatform());
             order.setOriginOrderId(latestOrder.getOriginOrderId());
             order.setOrderTime(latestOrder.getOrderTime());
+            order.setAbandonedCheckout(latestOrder.getAbandonedCheckout());
             order.setPaymentInfo(latestOrder.getPaymentInfo());
             order.setFinancialInfo(latestOrder.getFinancialInfo());
             order.setContextInfo(latestOrder.getContextInfo());

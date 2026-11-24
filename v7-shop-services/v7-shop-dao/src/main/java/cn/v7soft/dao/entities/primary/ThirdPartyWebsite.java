@@ -90,6 +90,13 @@ public class ThirdPartyWebsite extends BaseDataRangeEntity {
     @Builder.Default
     private CurrencyMode currencyMode = CurrencyMode.SHOP_MONEY;
 
+    @Column(name = "sync_abandoned_checkouts")
+    @Builder.Default
+    private Boolean syncAbandonedCheckouts = false;
+
+    @Column(name = "last_abandoned_checkout_sync_time")
+    private LocalDateTime lastAbandonedCheckoutSyncTime;
+
     @Column(name = "auth_message", length = 500)
     private String authMessage;
 

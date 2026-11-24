@@ -17,6 +17,7 @@ import cn.v7soft.admin.controller.resp.CountThirdPartyOrderResponse;
 import cn.v7soft.admin.service.*;
 import cn.v7soft.admin.service.SyncMode;
 import cn.v7soft.admin.utils.OrderQueryHelper;
+import cn.v7soft.admin.service.dto.AbandonedCheckoutPage;
 import cn.v7soft.admin.service.dto.ShoplineOrderLoadResult;
 import cn.v7soft.dao.entities.primary.ProductSKU;
 import cn.v7soft.admin.service.dto.ThirdPartyWebsiteDto;
@@ -61,6 +62,7 @@ import java.net.URI;
 import java.time.Duration;
 import java.time.LocalDateTime;
 import java.time.OffsetDateTime;
+import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
@@ -72,6 +74,9 @@ import java.util.regex.Pattern;
 @Service
 public class ThirdPartyWebsiteService extends BaseDataRangeService<ThirdPartyWebsite, ThirdPartyWebsiteRepository> implements IThirdPartyWebsiteService {
     private static final String API_VERSION = "v20260901";
+    private static final ZoneOffset ABANDONED_CHECKOUT_TIME_OFFSET = ZoneOffset.ofHours(8);
+    private static final Duration ABANDONED_CHECKOUT_INTERVAL = Duration.ofMinutes(1);
+    private static final Duration ABANDONED_CHECKOUT_LOOKBACK = Duration.ofMinutes(15);
     private static final String METAFIELD_NAMESPACE = "xyz";
     private static final String METAFIELD_KEY_CN_PRODUCT_NAME = "cn_product_name";
     private static final String METAFIELD_KEY_WAYBILL_PRODUCT_NAME = "waybill_product_name";
@@ -366,6 +371,110 @@ public class ThirdPartyWebsiteService extends BaseDataRangeService<ThirdPartyWeb
         return ThirdPartyWebsiteDto.convert(website);
     }
 
+    @Override
+    public int syncAbandonedCheckouts(SyncThirdPartyOrdersRequest request) {
+        ThirdPartyWebsiteDto website = self.getThirdPartyWebsiteDtoById(request.getIdLongValue());
+        return syncAbandonedCheckouts(website, request.getCreateAtMin(), request.getCreateAtMax(), SyncMode.MANUAL);
+    }
+
+    @Override
+    public void syncAbandonedCheckoutsAutomatically(ThirdPartyWebsite website) {
+        if (!Boolean.TRUE.equals(website.getSyncAbandonedCheckouts())) {
+            return;
+        }
+        LocalDateTime until = LocalDateTime.now(ABANDONED_CHECKOUT_TIME_OFFSET).withNano(0);
+        LocalDateTime checkpoint = website.getLastAbandonedCheckoutSyncTime();
+        if (checkpoint != null && Duration.between(checkpoint, until).compareTo(ABANDONED_CHECKOUT_INTERVAL) < 0) {
+            return;
+        }
+        LocalDateTime boundAt = website.getInstalledAt() != null ? website.getInstalledAt() : website.getCreateTime();
+        LocalDateTime from = checkpoint != null ? checkpoint.minus(ABANDONED_CHECKOUT_LOOKBACK) : boundAt;
+        if (from == null) {
+            from = until.minus(ABANDONED_CHECKOUT_LOOKBACK);
+        }
+        ThirdPartyWebsiteDto websiteDto = self.getThirdPartyWebsiteDtoById(website.getId());
+        if (websiteDto.isSyncAbandonedCheckouts()) {
+            syncAbandonedCheckouts(websiteDto, from, until, SyncMode.AUTO);
+            repository.updateLastAbandonedCheckoutSyncTime(website.getId(), until);
+        }
+    }
+
+    private int syncAbandonedCheckouts(ThirdPartyWebsiteDto website, LocalDateTime from, LocalDateTime until,
+                                       SyncMode mode) {
+        if (!website.isSyncAbandonedCheckouts() || (from != null && until != null && from.isAfter(until))) {
+            return 0;
+        }
+        int created = 0;
+        String cursor = null;
+        Set<String> cursors = new HashSet<>();
+        do {
+            if (Thread.currentThread().isInterrupted()) {
+                throw new IllegalStateException("弃单同步已中断");
+            }
+            AbandonedCheckoutPage page = website.getWebsiteType() == WebsiteTypeEnum.SHOPIFY
+                    ? shopifyOrderSyncService.loadAbandonedCheckouts(website, from, until, mode, cursor)
+                    : loadShoplineAbandonedCheckouts(website, from, until, mode, cursor);
+            created += page.createdCount();
+            cursor = page.nextCursor();
+            if (cursor != null && !cursors.add(cursor)) {
+                throw new IllegalStateException("弃单列表返回了重复的分页游标");
+            }
+        } while (cursor != null);
+        return created;
+    }
+
+    private AbandonedCheckoutPage loadShoplineAbandonedCheckouts(ThirdPartyWebsiteDto website, LocalDateTime from,
+                                                                LocalDateTime until, SyncMode mode, String cursor) {
+        ServiceResponseEnum.ERR_TOKEN_EMPTY.notBlank(website.getToken(), website.getId());
+        UriComponentsBuilder builder = UriComponentsBuilder
+                .fromHttpUrl(buildApiUrl(website.getHandle(), "orders/abandoned_orders.json"))
+                .queryParam("limit", 100);
+        if (cursor != null) {
+            builder.queryParam("page_info", cursor);
+        } else {
+            builder.queryParam("status", "open");
+            String field = mode == SyncMode.AUTO ? "updated_at" : "created_at";
+            if (from != null) {
+                builder.queryParam(field + "_min", from.atOffset(ABANDONED_CHECKOUT_TIME_OFFSET).toInstant());
+            }
+            if (until != null) {
+                builder.queryParam(field + "_max", until.atOffset(ABANDONED_CHECKOUT_TIME_OFFSET).toInstant());
+            }
+        }
+
+        URI uri = builder.build(true).toUri();
+        ResponseEntity<String> response;
+        try {
+            response = callShoplineApi(website.getHandle(), () ->
+                    restTemplate.exchange(uri, HttpMethod.GET, buildHttpEntity(website.getToken()), String.class));
+        } catch (HttpClientErrorException e) {
+            throw new IllegalStateException("SHOPLINE 弃单查询失败 (HTTP " + e.getStatusCode().value() + ")", e);
+        }
+        JSONObject body = StrUtil.isBlank(response.getBody()) ? null : JSONUtil.parseObj(response.getBody());
+        JSONArray checkouts = body == null || body.containsKey("errors") ? null : body.getJSONArray("abandoned_orders");
+        if (checkouts == null) {
+            throw new IllegalStateException("SHOPLINE 弃单列表返回不完整");
+        }
+        int created = 0;
+        for (int i = 0; i < checkouts.size(); i++) {
+            JSONObject checkout = checkouts.getJSONObject(i);
+            if (!"open".equals(checkout.getStr("status")) || StrUtil.isNotBlank(checkout.getStr("completed_at"))
+                    || "recovered".equals(checkout.getStr("recovery_status"))) {
+                continue;
+            }
+            checkout.set("id", website.abandonedCheckoutOriginId(checkout.getStr("id")));
+            checkout.set("current_total_price", checkout.getStr("total_price"));
+            checkout.set("current_total_discounts", checkout.getStr("total_discounts"));
+            checkout.set("current_total_tax", checkout.getStr("total_tax"));
+            checkout.set("currency", StrUtil.blankToDefault(checkout.getStr("presentment_currency"), checkout.getStr("currency")));
+            checkout.set("buyer_note", checkout.getStr("note"));
+            if (convertShoplineOrderToTemporary(website, website.getOwner(), checkout, true, true)) {
+                created++;
+            }
+        }
+        return new AbandonedCheckoutPage(extractNextPageInfo(response.getHeaders()), created);
+    }
+
     // ==================== 内部方法 ====================
 
     private String buildApiUrl(String handle, String endpoint) {
@@ -462,6 +571,11 @@ public class ThirdPartyWebsiteService extends BaseDataRangeService<ThirdPartyWeb
                 .build();
     }
     private boolean convertShoplineOrderToTemporary(ThirdPartyWebsiteDto website, SystemUserDto owner, JSONObject order, boolean updateExisting) {
+        return convertShoplineOrderToTemporary(website, owner, order, updateExisting, false);
+    }
+
+    private boolean convertShoplineOrderToTemporary(ThirdPartyWebsiteDto website, SystemUserDto owner,
+                                                   JSONObject order, boolean updateExisting, boolean abandonedCheckout) {
         CurrencyMode currencyMode = website.getCurrencyMode() != null ? website.getCurrencyMode() : CurrencyMode.SHOP_MONEY;
         String moneyKey = currencyMode == CurrencyMode.PRESENTMENT_MONEY ? "presentment_money" : "shop_money";
 
@@ -475,10 +589,20 @@ public class ThirdPartyWebsiteService extends BaseDataRangeService<ThirdPartyWeb
         request.setFromUrl(StrUtil.blankToDefault(order.getStr("landing_site"), ""));
         request.setPlatform(WebsiteTypeEnum.SHOPLINE);
         request.setOriginOrderId(order.getStr("id"));
-        LocalDateTime orderTime = parseShoplineDateTime(order.getStr("created_at"));
+        String createdAt = order.getStr("created_at");
+        LocalDateTime orderTime = abandonedCheckout
+                ? parseAbandonedCheckoutDateTime(createdAt)
+                : parseShoplineDateTime(createdAt);
         request.setOrderTime(orderTime != null ? orderTime : LocalDateTime.now());
 
-        request.setDeliveryInfo(buildDeliveryInfo(order));
+        TemporaryOrderDeliveryInfoRequest deliveryInfo = buildDeliveryInfo(order);
+        if (abandonedCheckout) {
+            deliveryInfo.setPhone(StrUtil.blankToDefault(deliveryInfo.getPhone(), order.getStr("phone", "")));
+            deliveryInfo.setEmail(StrUtil.blankToDefault(deliveryInfo.getEmail(), order.getStr("email", "")));
+            request.setOriginUpdatedAt(parseAbandonedCheckoutDateTime(order.getStr("updated_at")));
+            request.setAbandonedCheckout(true);
+        }
+        request.setDeliveryInfo(deliveryInfo);
         request.setFinancialInfo(buildFinancialInfo(order, moneyKey));
         request.setPaymentInfo(buildPaymentInfo(order));
         request.setContextInfo(buildContextInfo(website, owner, order, moneyKey));
@@ -665,7 +789,7 @@ public class ThirdPartyWebsiteService extends BaseDataRangeService<ThirdPartyWeb
         }
         info.setRemoteIp(StrUtil.blankToDefault(browserIp, ""));
         info.setUa(ua);
-        info.setBrowserPlatform(BrowserPlatform.fromUaStr(ua));
+        info.setBrowserPlatform(StrUtil.isBlank(ua) ? BrowserPlatform.UNKNOWN : BrowserPlatform.fromUaStr(ua));
         return info;
     }
 
@@ -1034,6 +1158,11 @@ public class ThirdPartyWebsiteService extends BaseDataRangeService<ThirdPartyWeb
             }
         }
         return order.getStr("currency");
+    }
+
+    private LocalDateTime parseAbandonedCheckoutDateTime(String date) {
+        return StrUtil.isBlank(date) ? null : OffsetDateTime.parse(date, ISO_OFFSET)
+                .withOffsetSameInstant(ABANDONED_CHECKOUT_TIME_OFFSET).toLocalDateTime();
     }
 
     private LocalDateTime parseShoplineDateTime(String dateStr) {

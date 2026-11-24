@@ -4,6 +4,7 @@ import cn.hutool.json.JSONObject;
 import cn.v7soft.admin.controller.req.CountThirdPartyOrdersRequest;
 import cn.v7soft.admin.controller.req.SyncThirdPartyOrdersRequest;
 import cn.v7soft.admin.controller.resp.CountThirdPartyOrderResponse;
+import cn.v7soft.admin.service.dto.AbandonedCheckoutPage;
 import cn.v7soft.admin.service.dto.ShoplineOrderLoadResult;
 import cn.v7soft.admin.service.dto.ShopifyCancelCheckResult;
 import cn.v7soft.admin.service.dto.ThirdPartyWebsiteDto;
@@ -44,6 +45,9 @@ public interface IShopifyOrderSyncService {
     default boolean importWebhookOrder(ThirdPartyWebsiteDto website, JSONObject orderPayload) {
         throw new UnsupportedOperationException("importWebhookOrder 尚未实现");
     }
+
+    AbandonedCheckoutPage loadAbandonedCheckouts(ThirdPartyWebsiteDto website, LocalDateTime from,
+                                                 LocalDateTime until, SyncMode mode, String cursor);
 
     /**
      * 对账：拉取 updated_at >= since 的订单，新订单创建，已存在且 Shopify 端有更新的整单更新（含取消状态）

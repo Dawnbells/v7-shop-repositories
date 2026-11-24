@@ -55,6 +55,9 @@ public class ThirdPartyWebsiteController extends BaseDataRangeController<ThirdPa
         website.setToken(request.getToken());
         website.setWebsiteType(request.getWebsiteType());
         website.setCurrencyMode(request.getCurrencyMode() != null ? request.getCurrencyMode() : CurrencyMode.SHOP_MONEY);
+        if (request.getSyncAbandonedCheckouts() != null) {
+            website.setSyncAbandonedCheckouts(request.getSyncAbandonedCheckouts());
+        }
 
         if (dbEntity == null) {
             website.setAuthStatus(ThirdPartyAuthStatusEnum.INIT);

@@ -96,7 +96,7 @@ public class ShopifyInstallService implements IShopifyInstallService {
     // ==================== 后台发起 ====================
 
     @Override
-    public String createAdminInstallUrl(Long id, String nickName, CurrencyMode currencyMode,
+    public String createAdminInstallUrl(Long id, String nickName, CurrencyMode currencyMode, Boolean syncAbandonedCheckouts,
                                         String returnOrigin, String originTopLevelDomain, Long companyId, Long userId) {
         requireConfigured();
         String origin = normalizeOrigin(returnOrigin);
@@ -110,7 +110,7 @@ public class ShopifyInstallService implements IShopifyInstallService {
         if (id == null) {
             // 店铺由商家在 Shopify 中选择，名称为空时绑定后取 Shopify 店铺名
             ShopifyInstallTicket intent = new ShopifyInstallTicket(null, ShopifyInstallTicket.TicketType.INTENT, null,
-                    companyId, userId, name, mode, null, origin, null, null);
+                    companyId, userId, name, mode, null, origin, null, null, syncAbandonedCheckouts);
             String nonce = ticketStore.create(intent, Duration.ofMinutes(appProperties.getConnectIntentTtlMinutes()));
             log.info("Shopify connect intent created: companyId={}", companyId);
             return appHost() + CONNECT_PATH + "?intent=" + encode(nonce);
@@ -126,7 +126,7 @@ public class ShopifyInstallService implements IShopifyInstallService {
         mode = currencyMode != null ? currencyMode : record.getCurrencyMode();
 
         ShopifyInstallTicket ticket = new ShopifyInstallTicket(null, ShopifyInstallTicket.TicketType.ADMIN, handle,
-                companyId, userId, name, mode, record.getId(), origin, null, null);
+                companyId, userId, name, mode, record.getId(), origin, null, null, syncAbandonedCheckouts);
         String nonce = ticketStore.create(ticket, Duration.ofMinutes(appProperties.getInstallTicketTtlMinutes()));
         log.info("Shopify admin reconnect started: handle={}, companyId={}, websiteId={}", handle, companyId, record.getId());
         return authorizeUrl(handle, nonce);
@@ -191,7 +191,8 @@ public class ShopifyInstallService implements IShopifyInstallService {
             ShopifyInstallTicket source = intentTicket.get();
             ShopifyInstallTicket ticket = new ShopifyInstallTicket(null, ShopifyInstallTicket.TicketType.INTENT, handle,
                     source.companyId(), source.userId(), source.nickName(), source.currencyMode(),
-                    existing.map(ThirdPartyWebsite::getId).orElse(null), source.returnOrigin(), null, null);
+                    existing.map(ThirdPartyWebsite::getId).orElse(null), source.returnOrigin(), null, null,
+                    source.syncAbandonedCheckouts());
             String nonce = ticketStore.create(ticket, Duration.ofMinutes(appProperties.getInstallTicketTtlMinutes()));
             // 意向一次性：换成带 handle 的票据后删除，并清 cookie
             ticketStore.delete(source.nonce());
@@ -286,6 +287,12 @@ public class ShopifyInstallService implements IShopifyInstallService {
     @Override
     public ThirdPartyWebsite upsert(String handle, Long companyId, Long userId, String nickName, CurrencyMode currencyMode,
                                     ShopifyTokenService.ExchangedToken token) {
+        return upsert(handle, companyId, userId, nickName, currencyMode, token, null);
+    }
+
+    private ThirdPartyWebsite upsert(String handle, Long companyId, Long userId, String nickName,
+                                     CurrencyMode currencyMode, ShopifyTokenService.ExchangedToken token,
+                                     Boolean syncAbandonedCheckouts) {
         LocalDateTime now = LocalDateTime.now();
         Optional<ThirdPartyWebsite> existing = websiteStore.findByShopDomain(ShopifyHost.host(handle));
         ThirdPartyWebsite website;
@@ -318,6 +325,9 @@ public class ShopifyInstallService implements IShopifyInstallService {
                     .lastSyncOrderTime(now)
                     .build();
             website.setCompanyId(companyId);
+        }
+        if (syncAbandonedCheckouts != null) {
+            website.setSyncAbandonedCheckouts(syncAbandonedCheckouts);
         }
         website.setAuthStatus(ThirdPartyAuthStatusEnum.AUTHED);
         website.setAuthMessage(null);
@@ -353,7 +363,8 @@ public class ShopifyInstallService implements IShopifyInstallService {
     private String completeAdminInstall(ShopifyInstallTicket ticket, ShopifyTokenService.ExchangedToken token) {
         try {
             TenantContext.setCurrentTenant(ticket.companyId(), companyService.companyCached(ticket.companyId()));
-            upsert(ticket.handle(), ticket.companyId(), ticket.userId(), ticket.nickName(), ticket.currencyMode(), token);
+            upsert(ticket.handle(), ticket.companyId(), ticket.userId(), ticket.nickName(), ticket.currencyMode(), token,
+                    ticket.syncAbandonedCheckouts());
             ticketStore.delete(ticket.nonce());
             if (ticket.type() == ShopifyInstallTicket.TicketType.INTENT) {
                 // 授权的浏览器不一定登录了后台（链接可能转给店主），结果显示在落地页

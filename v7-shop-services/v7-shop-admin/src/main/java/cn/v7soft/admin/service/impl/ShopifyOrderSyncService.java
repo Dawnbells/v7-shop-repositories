@@ -24,6 +24,7 @@ import cn.v7soft.admin.service.IShopifyOrderSyncService;
 import cn.v7soft.admin.service.ITemporaryOrderService;
 import cn.v7soft.admin.service.SyncMode;
 import cn.v7soft.admin.service.dto.ShoplineOrderLoadResult;
+import cn.v7soft.admin.service.dto.AbandonedCheckoutPage;
 import cn.v7soft.admin.service.dto.ShopifyCancelCheckResult;
 import cn.v7soft.admin.service.dto.ThirdPartyWebsiteDto;
 import cn.v7soft.admin.utils.OrderQueryHelper;
@@ -151,6 +152,42 @@ public class ShopifyOrderSyncService implements IShopifyOrderSyncService {
             + " paymentGatewayNames"
             + " shippingLines(first: 3) { nodes { title code originalPriceSet " + MONEY + " } }"
             + " lineItems(first: " + LINE_ITEM_PAGE_SIZE + ") { pageInfo { hasNextPage endCursor } nodes { " + LINE_ITEM_SELECTION + " } }";
+    private static final String ABANDONED_LINE_ITEMS = """
+            pageInfo { hasNextPage endCursor }
+            nodes {
+              id title variantTitle sku quantity
+              originalUnitPriceSet %s
+              variant { legacyResourceId }
+              product { legacyResourceId }
+            }
+            """.formatted(MONEY);
+    private static final String ABANDONED_CHECKOUTS_QUERY = """
+            query ShopifyAbandonedCheckouts($q: String!, $cursor: String, $sortKey: AbandonedCheckoutSortKeys!) {
+              abandonedCheckouts(first: 25, after: $cursor, query: $q, sortKey: $sortKey) {
+                pageInfo { hasNextPage endCursor }
+                nodes {
+                  id name createdAt updatedAt completedAt note
+                  totalPriceSet %s
+                  totalDiscountsSet: totalDiscountSet %s
+                  totalTaxSet %s
+                  shippingAddress %s
+                  billingAddress %s
+                  customer { firstName lastName defaultEmailAddress { emailAddress } defaultPhoneNumber { phoneNumber } }
+                  lineItems(first: 10) { %s }
+                }
+              }
+            }
+            """.formatted(MONEY, MONEY, MONEY, ADDRESS, ADDRESS, ABANDONED_LINE_ITEMS);
+    private static final String ABANDONED_LINE_ITEMS_QUERY = """
+            query ShopifyAbandonedCheckoutLineItems($id: ID!, $first: Int!, $cursor: String) {
+              node(id: $id) {
+                ... on AbandonedCheckout {
+                  lineItems(first: $first, after: $cursor) { %s }
+                }
+              }
+            }
+            """.formatted(ABANDONED_LINE_ITEMS);
+
     private static final String CANCEL_CHECK_LINE_ITEM_SELECTION = "currentQuantity";
     private static final String CANCEL_CHECK_SELECTION = "id legacyResourceId cancelledAt updatedAt"
             + " lineItems(first: " + CANCEL_CHECK_LINE_ITEM_PAGE_SIZE + ") { pageInfo { hasNextPage endCursor } nodes { "
@@ -253,6 +290,53 @@ public class ShopifyOrderSyncService implements IShopifyOrderSyncService {
             websiteStore.updateLastSyncInfo(websiteId, pageResult);
         }
         return pageResult;
+    }
+
+    @Override
+    public AbandonedCheckoutPage loadAbandonedCheckouts(ThirdPartyWebsiteDto website, LocalDateTime from,
+                                                       LocalDateTime until, SyncMode mode, String cursor) {
+        prepareAccess(website);
+        String field = mode == SyncMode.AUTO ? "updated_at" : "created_at";
+        List<String> filters = new ArrayList<>();
+        filters.add("recovery_state:not_recovered");
+        if (from != null) {
+            filters.add(field + ":>='" + formatUtc(from) + "'");
+        }
+        if (until != null) {
+            filters.add(field + ":<='" + formatUtc(until) + "'");
+        }
+
+        Map<String, Object> variables = new HashMap<>();
+        variables.put("q", String.join(" ", filters));
+        variables.put("cursor", cursor);
+        variables.put("sortKey", mode == SyncMode.AUTO ? "ID" : "CREATED_AT");
+        JSONObject data = graphqlClient.execute(website, ABANDONED_CHECKOUTS_QUERY, variables).data();
+        JSONObject connection = data == null ? null : data.getJSONObject("abandonedCheckouts");
+        JSONArray checkouts = ShopifyGraphqlOrderAdapter.connectionNodes(connection);
+        JSONObject pageInfo = connection == null ? null : connection.getJSONObject("pageInfo");
+        String next = connection == null ? null : nextCursor(connection);
+        if (checkouts == null || pageInfo == null || pageInfo.getBool("hasNextPage") == null
+                || (Boolean.TRUE.equals(pageInfo.getBool("hasNextPage")) && next == null)) {
+            throw ServiceResponseEnum.ERR_SHOPIFY_GRAPHQL.newException(website.getId(), "Shopify 弃单列表返回不完整");
+        }
+
+        int created = 0;
+        Map<String, Map<String, String>> metafieldsCache = new HashMap<>();
+        for (int i = 0; i < checkouts.size(); i++) {
+            JSONObject checkout = checkouts.getJSONObject(i);
+            if (StrUtil.isNotBlank(checkout.getStr("completedAt"))) {
+                continue;
+            }
+            String originId = website.abandonedCheckoutOriginId(
+                    ShopifyGraphqlOrderAdapter.legacyId(checkout.getStr("id")));
+            completeLineItems(website, checkout, ABANDONED_LINE_ITEMS_QUERY, "node");
+            JSONObject order = ShopifyGraphqlOrderAdapter.toRestOrder(checkout, metafieldsCache);
+            order.set("id", originId);
+            if (convertShopifyOrderToTemporary(website, website.getOwner(), order, true, metafieldsCache, true)) {
+                created++;
+            }
+        }
+        return new AbandonedCheckoutPage(next, created);
     }
 
     @Override
@@ -548,6 +632,10 @@ public class ShopifyOrderSyncService implements IShopifyOrderSyncService {
      * 行项目超过首屏数量时按游标补查剩余行项目，追加到节点的 lineItems.nodes
      */
     private void completeLineItems(ThirdPartyWebsiteDto website, JSONObject orderNode, String selection) {
+        completeLineItems(website, orderNode, lineItemsQuery(selection), "order");
+    }
+
+    private void completeLineItems(ThirdPartyWebsiteDto website, JSONObject orderNode, String query, String rootField) {
         JSONObject lineItems = orderNode.getJSONObject("lineItems");
         if (lineItems == null) {
             return;
@@ -557,14 +645,13 @@ public class ShopifyOrderSyncService implements IShopifyOrderSyncService {
             nodes = new JSONArray();
         }
         String cursor = nextCursor(lineItems);
-        String query = lineItemsQuery(selection);
         while (cursor != null) {
             Map<String, Object> variables = new HashMap<>();
             variables.put("id", orderNode.getStr("id"));
             variables.put("first", LINE_ITEM_FOLLOW_UP_PAGE_SIZE);
             variables.put("cursor", cursor);
             ShopifyGraphqlClient.GraphqlResult result = graphqlClient.execute(website, query, variables);
-            JSONObject order = result.data() == null ? null : result.data().getJSONObject("order");
+            JSONObject order = result.data() == null ? null : result.data().getJSONObject(rootField);
             JSONObject more = order == null ? null : order.getJSONObject("lineItems");
             if (more == null) {
                 throw ServiceResponseEnum.ERR_SHOPIFY_GRAPHQL.newException(String.valueOf(website.getLongId()),
@@ -786,6 +873,13 @@ public class ShopifyOrderSyncService implements IShopifyOrderSyncService {
     private boolean convertShopifyOrderToTemporary(ThirdPartyWebsiteDto website, SystemUserDto owner,
                                                    JSONObject order, boolean updateExisting,
                                                    Map<String, Map<String, String>> metafieldsCache) {
+        return convertShopifyOrderToTemporary(website, owner, order, updateExisting, metafieldsCache, false);
+    }
+
+    private boolean convertShopifyOrderToTemporary(ThirdPartyWebsiteDto website, SystemUserDto owner,
+                                                   JSONObject order, boolean updateExisting,
+                                                   Map<String, Map<String, String>> metafieldsCache,
+                                                   boolean abandonedCheckout) {
         CurrencyMode currencyMode = website.getCurrencyMode() != null ? website.getCurrencyMode() : CurrencyMode.SHOP_MONEY;
         String moneyKey = currencyMode == CurrencyMode.PRESENTMENT_MONEY ? "presentment_money" : "shop_money";
 
@@ -800,7 +894,17 @@ public class ShopifyOrderSyncService implements IShopifyOrderSyncService {
         LocalDateTime orderTime = parseShopifyDateTime(order.getStr("created_at"));
         request.setOrderTime(orderTime != null ? orderTime : LocalDateTime.now());
 
-        request.setDeliveryInfo(buildDeliveryInfo(website, order));
+        TemporaryOrderDeliveryInfoRequest deliveryInfo = buildDeliveryInfo(website, order);
+        if (abandonedCheckout) {
+            JSONObject customer = order.getJSONObject("customer");
+            if (customer != null) {
+                deliveryInfo.setFirstName(StrUtil.blankToDefault(deliveryInfo.getFirstName(), customer.getStr("first_name", "")));
+                deliveryInfo.setLastName(StrUtil.blankToDefault(deliveryInfo.getLastName(), customer.getStr("last_name", "")));
+                deliveryInfo.setPhone(StrUtil.blankToDefault(deliveryInfo.getPhone(), customer.getStr("phone", "")));
+                deliveryInfo.setEmail(StrUtil.blankToDefault(deliveryInfo.getEmail(), customer.getStr("email", "")));
+            }
+        }
+        request.setDeliveryInfo(deliveryInfo);
         request.setFinancialInfo(buildFinancialInfo(order, moneyKey));
         request.setPaymentInfo(buildPaymentInfo(order));
         request.setContextInfo(buildContextInfo(website, owner, order, moneyKey));
@@ -809,7 +913,8 @@ public class ShopifyOrderSyncService implements IShopifyOrderSyncService {
                 website.getId(), website.getHandle(), order.getStr("id"), riskInfo.getRemoteIp(), riskInfo.getUa());
         request.setRiskInfo(riskInfo);
         request.setItemInfos(buildItemInfos(order, moneyKey, owner, productMetafieldsMap));
-        request.setCustomerCancelled(isCustomerCancelled(order));
+        request.setAbandonedCheckout(abandonedCheckout);
+        request.setCustomerCancelled(!abandonedCheckout && isCustomerCancelled(order));
         request.setOriginUpdatedAt(parseShopifyDateTime(order.getStr("updated_at")));
 
         // 归属人优先级：归属人账号(telephone) > 归属人(name) > 第三方商城归属(website owner)

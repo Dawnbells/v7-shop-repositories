@@ -24,6 +24,7 @@ public class ThirdPartyWebsiteDto extends IdDto {
     private WebsiteTypeEnum websiteType;
     private String lastSyncOrderId;
     private CurrencyMode currencyMode;
+    private boolean syncAbandonedCheckouts;
     private SystemUserDto owner;
     private String clientId;
     private String clientSecret;
@@ -48,6 +49,13 @@ public class ThirdPartyWebsiteDto extends IdDto {
         return ShopifyAccessMode.isPublicApp(accessMode);
     }
 
+    public String abandonedCheckoutOriginId(String checkoutId) {
+        if (checkoutId == null || checkoutId.isBlank()) {
+            throw new IllegalArgumentException("弃单响应缺少结账 ID");
+        }
+        return "abandoned:" + getId() + ":" + checkoutId;
+    }
+
     public static ThirdPartyWebsiteDto convert(ThirdPartyWebsite thirdPartyWebsite) {
         return ThirdPartyWebsiteDto.builder()
                 .id(String.valueOf(thirdPartyWebsite.getId()))
@@ -58,6 +66,7 @@ public class ThirdPartyWebsiteDto extends IdDto {
                 .websiteType(thirdPartyWebsite.getWebsiteType())
                 .lastSyncOrderId(thirdPartyWebsite.getLastSyncOrderId())
                 .currencyMode(thirdPartyWebsite.getCurrencyMode())
+                .syncAbandonedCheckouts(Boolean.TRUE.equals(thirdPartyWebsite.getSyncAbandonedCheckouts()))
                 .owner(SystemUserDto.convert(thirdPartyWebsite.getOwner()))
                 .clientId(thirdPartyWebsite.getClientId())
                 .clientSecret(thirdPartyWebsite.getClientSecret())

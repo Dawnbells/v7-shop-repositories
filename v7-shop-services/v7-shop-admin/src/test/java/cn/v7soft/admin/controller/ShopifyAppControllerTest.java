@@ -262,10 +262,11 @@ class ShopifyAppControllerTest {
         @Test
         @DisplayName("install-url：新建校验 create，回跳 origin 取 Origin 头，顶级域名经 DomainUtils 解析")
         void installUrlForNewStore() {
-            when(installService.createAdminInstallUrl(isNull(), eq("A"), isNull(),
+            when(installService.createAdminInstallUrl(isNull(), eq("A"), isNull(), eq(true),
                     eq("https://admin.example.com"), eq("example.com"), eq(7L), eq(501L))).thenReturn("https://auth");
             ShopifyInstallUrlRequest request = new ShopifyInstallUrlRequest();
             request.setNickName("A");
+            request.setSyncAbandonedCheckouts(true);
             MockHttpServletRequest http = new MockHttpServletRequest();
             http.addHeader("Origin", "https://admin.example.com");
 
@@ -278,7 +279,7 @@ class ShopifyAppControllerTest {
         @Test
         @DisplayName("install-url：带 id 重连校验 update 权限；无 Origin 时取 Referer")
         void installUrlForReconnect() {
-            when(installService.createAdminInstallUrl(eq(55L), any(), any(),
+            when(installService.createAdminInstallUrl(eq(55L), any(), any(), isNull(),
                     eq("https://admin.example.com/#/website/third-party"), eq("example.com"), eq(7L), eq(501L)))
                     .thenReturn("https://auth");
             ShopifyInstallUrlRequest request = new ShopifyInstallUrlRequest();

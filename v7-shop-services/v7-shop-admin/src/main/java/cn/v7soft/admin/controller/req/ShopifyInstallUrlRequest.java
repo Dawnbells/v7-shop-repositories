@@ -18,4 +18,7 @@ public class ShopifyInstallUrlRequest extends IdRequest {
 
     @Schema(title = "币种模式", description = "SHOP_MONEY=店铺结算币种, PRESENTMENT_MONEY=订单展示币种", example = "SHOP_MONEY")
     private CurrencyMode currencyMode;
+
+    @Schema(title = "同步弃单")
+    private Boolean syncAbandonedCheckouts;
 }

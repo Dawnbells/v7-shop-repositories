@@ -92,6 +92,7 @@ public class TemporaryOrderDto extends IdDto {
      * 来源平台上客户已取消
      */
     private Boolean customerCancelled;
+    private Boolean abandonedCheckout;
 
     public static TemporaryOrderDto convert(TemporaryOrder temporaryOrder) {
         TemporaryOrderContextInfoDto contextInfoDto = TemporaryOrderContextInfoDto.convert(temporaryOrder.getContextInfo());
@@ -116,6 +117,7 @@ public class TemporaryOrderDto extends IdDto {
                 .contextInfo(TemporaryOrderContextInfoDto.convert(temporaryOrder.getContextInfo()))
                 .riskInfo(TemporaryRiskRecordInfoDto.convert(temporaryOrder.getRiskInfo()))
                 .customerCancelled(Boolean.TRUE.equals(temporaryOrder.getCustomerCancelled()))
+                .abandonedCheckout(Boolean.TRUE.equals(temporaryOrder.getAbandonedCheckout()))
                 .build();
     }
 
@@ -137,6 +139,7 @@ public class TemporaryOrderDto extends IdDto {
                 .itemCount(itemInfos.size())
                 .orderStatus(OrderStatus.PENDING)
                 .platformCancelled(Boolean.TRUE.equals(customerCancelled))
+                .abandonedCheckout(Boolean.TRUE.equals(abandonedCheckout))
                 .platformCancelledAt(Boolean.TRUE.equals(customerCancelled) ? LocalDateTime.now() : null)
                 .orderCheckRemark("")
                 .botOrderStatus(CheckStatus.PENDING)

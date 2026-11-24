@@ -53,6 +53,9 @@ public class ThirdPartyWebsiteResponse extends IdResponse {
     @Schema(title = "币种模式")
     private CurrencyMode currencyMode;
 
+    @Schema(title = "同步弃单")
+    private Boolean syncAbandonedCheckouts;
+
     @Schema(title = "Shopify Client ID")
     private String clientId;
 
@@ -90,6 +93,7 @@ public class ThirdPartyWebsiteResponse extends IdResponse {
                 .lastSyncTime(entity.getLastSyncTime())
                 .lastManualSyncTime(entity.getLastManualSyncTime())
                 .currencyMode(entity.getCurrencyMode())
+                .syncAbandonedCheckouts(Boolean.TRUE.equals(entity.getSyncAbandonedCheckouts()))
                 .accessMode(resolveAccessMode(entity))
                 .hasAllOrdersScope(Boolean.TRUE.equals(entity.getHasAllOrdersScope()))
                 .installedAt(entity.getInstalledAt())

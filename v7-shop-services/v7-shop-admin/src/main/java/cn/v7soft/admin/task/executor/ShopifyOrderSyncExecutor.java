@@ -3,6 +3,7 @@ package cn.v7soft.admin.task.executor;
 import cn.v7soft.admin.config.ShopifyAppProperties;
 import cn.v7soft.admin.controller.req.SyncThirdPartyOrdersRequest;
 import cn.v7soft.admin.service.IShopifyOrderSyncService;
+import cn.v7soft.admin.service.IThirdPartyWebsiteService;
 import cn.v7soft.admin.service.ICompanyService;
 import cn.v7soft.admin.service.SyncMode;
 import cn.v7soft.admin.service.dto.ShoplineOrderLoadResult;
@@ -42,6 +43,7 @@ public class ShopifyOrderSyncExecutor {
     private final ShopifyWebsiteStore websiteStore;
     private final ICompanyService companyService;
     private final ShopifyAppProperties appProperties;
+    private final IThirdPartyWebsiteService thirdPartyWebsiteService;
     private final AtomicInteger threadCounter = new AtomicInteger(0);
     // 各商城上次执行取消检查的服务器时间，仅用于控制频率，重启后会立即检查一次
     private final ConcurrentHashMap<Long, LocalDateTime> lastCancelCheckAt = new ConcurrentHashMap<>();
@@ -105,7 +107,11 @@ public class ShopifyOrderSyncExecutor {
                         log.error("Shopify reconcile website failed: websiteId={}, handle={}",
                                 website.getId(), website.getHandle(), e);
                     } finally {
-                        TenantContext.clear();
+                        try {
+                            syncAbandonedCheckouts(website);
+                        } finally {
+                            TenantContext.clear();
+                        }
                     }
                 }));
             }
@@ -128,7 +134,11 @@ public class ShopifyOrderSyncExecutor {
                         log.error("Shopify cancelled order check failed: websiteId={}, handle={}",
                                 website.getId(), website.getHandle(), e);
                     } finally {
-                        TenantContext.clear();
+                        try {
+                            syncAbandonedCheckouts(website);
+                        } finally {
+                            TenantContext.clear();
+                        }
                     }
                 }));
             }
@@ -197,6 +207,18 @@ public class ShopifyOrderSyncExecutor {
         LocalDateTime next = cursor != null && cursor.isAfter(since) ? cursor : since;
         if (!Objects.equals(next, website.getLastReconcileTime())) {
             websiteStore.updateReconcileTime(website.getId(), next);
+        }
+    }
+
+    private void syncAbandonedCheckouts(ThirdPartyWebsite website) {
+        if (!Boolean.TRUE.equals(website.getSyncAbandonedCheckouts())) {
+            return;
+        }
+        try {
+            thirdPartyWebsiteService.syncAbandonedCheckoutsAutomatically(website);
+        } catch (Exception e) {
+            log.warn("Shopify abandoned checkout sync failed: websiteId={}, handle={}",
+                    website.getId(), website.getHandle(), e);
         }
     }
 

@@ -139,6 +139,10 @@ public class TemporaryOrder extends BaseAutoIdDataRangeEntity {
     @Builder.Default
     private Boolean customerCancelled = false;
 
+    @Column(name = "is_abandoned_checkout")
+    @Builder.Default
+    private Boolean abandonedCheckout = false;
+
     /**
      * 来源平台订单的最后更新时间（东八区），用于跳过不比本地新的同步数据；未知时为 null
      */

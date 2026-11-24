@@ -111,8 +111,9 @@ const syncOrder = async () => {
   try {
     let result = await countOrders(form)
     if (result && result.data) {
+      const abandoned = form.syncAbandonedCheckouts ? '，另同步该时间段内的弃单' : ''
       await ElMessageBox.confirm(
-        `该时间段总计订单数为 ${result.data.count}，是否立即同步到审单队列？`,
+        `该时间段订单数为 ${result.data.count}${abandoned}，是否立即同步到审单队列？`,
         '确认同步',
         {
           confirmButtonText: '立即同步',

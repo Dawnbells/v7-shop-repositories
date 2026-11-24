@@ -61,6 +61,7 @@ export function shopifyInstallUrl(data: {
   id?: string
   nickName?: string
   currencyMode: 'SHOP_MONEY' | 'PRESENTMENT_MONEY'
+  syncAbandonedCheckouts?: boolean
 }) {
   return request({
     url: '/third-party-website/shopify/install-url',

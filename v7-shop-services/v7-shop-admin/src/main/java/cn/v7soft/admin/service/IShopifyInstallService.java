@@ -77,7 +77,12 @@ public interface IShopifyInstallService {
      * @param companyId           当前租户
      * @param userId              当前登录人
      */
-    String createAdminInstallUrl(Long id, String nickName, CurrencyMode currencyMode,
+    default String createAdminInstallUrl(Long id, String nickName, CurrencyMode currencyMode,
+                                         String returnOrigin, String originTopLevelDomain, Long companyId, Long userId) {
+        return createAdminInstallUrl(id, nickName, currencyMode, null, returnOrigin, originTopLevelDomain, companyId, userId);
+    }
+
+    String createAdminInstallUrl(Long id, String nickName, CurrencyMode currencyMode, Boolean syncAbandonedCheckouts,
                                  String returnOrigin, String originTopLevelDomain, Long companyId, Long userId);
 
     /**

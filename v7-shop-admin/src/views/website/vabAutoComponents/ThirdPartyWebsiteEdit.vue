@@ -51,6 +51,9 @@
           <el-option label="订单展示币种" value="PRESENTMENT_MONEY" />
         </el-select>
       </el-form-item>
+      <el-form-item label="同步弃单" prop="syncAbandonedCheckouts">
+        <el-checkbox v-model="form.syncAbandonedCheckouts">同步未完成结账的记录</el-checkbox>
+      </el-form-item>
     </el-form>
     <el-alert v-if="isConnectingPublicApp" :closable="false" show-icon type="info">
       {{
@@ -105,6 +108,7 @@ const defaultForm = () => ({
   // Shopify 新增默认走公开应用；凭证接入路由默认凭证模式
   accessMode: props.allowCredentials ? 'CREDENTIALS' : 'PUBLIC_APP',
   currencyMode: 'SHOP_MONEY',
+  syncAbandonedCheckouts: false,
 })
 const form = reactive<any>(defaultForm())
 // 与后端 shopify.app.connect-intent-ttl-minutes 默认值一致
@@ -112,7 +116,7 @@ const CONNECT_LINK_TTL_MINUTES = 60
 const isShopify = computed<boolean>(() => form.websiteType === 'SHOPIFY')
 // 默认路由新增 Shopify 只走公开应用，凭证模式仅保留存量记录的编辑；allowCredentials 时新增可选凭证模式
 const isPublicApp = computed<boolean>(() => isShopify.value && form.accessMode === 'PUBLIC_APP')
-// 编辑公开应用接入的店铺：只允许改店铺名称与币种模式
+// 编辑公开应用接入的店铺时复用此表单
 const isEditingPublicApp = computed<boolean>(() => !!form.id && isPublicApp.value)
 // 新增公开应用店铺：名称可空，绑定后默认取 Shopify 店铺名
 const isConnectingPublicApp = computed<boolean>(() => !form.id && isPublicApp.value)
@@ -187,6 +191,7 @@ const fetchAuthorizeUrl = async (): Promise<string> => {
   const { data }: any = await shopifyInstallUrl({
     nickName: form.nickName,
     currencyMode: form.currencyMode,
+    syncAbandonedCheckouts: form.syncAbandonedCheckouts,
   }).catch(() => ({}))
   return data?.authorizeUrl || ''
 }

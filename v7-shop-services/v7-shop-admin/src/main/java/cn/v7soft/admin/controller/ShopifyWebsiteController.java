@@ -50,7 +50,7 @@ public class ShopifyWebsiteController {
     private final IShopifyInstallService installService;
 
     @PostMapping("/doEdit")
-    @Operation(summary = "新增或编辑Shopify商城", description = "新增为凭证模式；公开应用记录只能修改店铺名称与币种模式")
+    @Operation(summary = "新增或编辑Shopify商城", description = "新增为凭证模式；公开应用记录可修改店铺名称、币种模式和弃单同步设置")
     public ThirdPartyWebsiteResponse doEdit(@Valid @RequestBody EditShopifyWebsiteRequest request) {
         StpUtil.checkPermission(PERMISSION_PREFIX + (request.hasId() ? ".update" : ".create"));
 
@@ -83,6 +83,9 @@ public class ShopifyWebsiteController {
         website.setClientSecret(clientSecret);
         website.setWebsiteType(WebsiteTypeEnum.SHOPIFY);
         website.setCurrencyMode(request.getCurrencyMode() != null ? request.getCurrencyMode() : CurrencyMode.SHOP_MONEY);
+        if (request.getSyncAbandonedCheckouts() != null) {
+            website.setSyncAbandonedCheckouts(request.getSyncAbandonedCheckouts());
+        }
 
         if (dbEntity == null) {
             website.setAccessMode(ShopifyAccessMode.CREDENTIALS);
@@ -107,7 +110,7 @@ public class ShopifyWebsiteController {
         String topLevelDomain = DomainUtils.getOriginTopLevelDomain(httpRequest);
         String authorizeUrl = installService.createAdminInstallUrl(
                 request.hasId() ? request.getIdLongValue() : null,
-                request.getNickName(), request.getCurrencyMode(),
+                request.getNickName(), request.getCurrencyMode(), request.getSyncAbandonedCheckouts(),
                 returnOrigin, topLevelDomain, TenantContext.getCurrentTenant(), SaSessionUtil.getLoginUser().getLongId());
         return new ShopifyInstallUrlResponse(authorizeUrl);
     }
@@ -122,12 +125,15 @@ public class ShopifyWebsiteController {
     }
 
     /**
-     * 公开应用记录：只更新店铺名称与币种模式，不重新验证凭证、不改 handle/clientId/secret
+     * 公开应用记录：更新店铺名称、币种模式和弃单同步设置
      */
     private ThirdPartyWebsiteResponse editPublicApp(ThirdPartyWebsite dbEntity, EditShopifyWebsiteRequest request) {
         dbEntity.setNickName(request.getNickName().trim());
         if (request.getCurrencyMode() != null) {
             dbEntity.setCurrencyMode(request.getCurrencyMode());
+        }
+        if (request.getSyncAbandonedCheckouts() != null) {
+            dbEntity.setSyncAbandonedCheckouts(request.getSyncAbandonedCheckouts());
         }
         return toResponse(service.save(dbEntity));
     }

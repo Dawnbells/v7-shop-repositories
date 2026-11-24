@@ -95,6 +95,9 @@ public class OrderResponse extends IdResponse {
     @Schema(title = "来源平台已取消")
     private Boolean platformCancelled;
 
+    @Schema(title = "弃单")
+    private Boolean abandonedCheckout;
+
     @Schema(title = "来源平台取消同步时间")
     private LocalDateTime platformCancelledAt;
 
@@ -144,6 +147,7 @@ public class OrderResponse extends IdResponse {
                 .contacted(order.getContacted())
                 .contactRemark(order.getContactRemark())
                 .platformCancelled(Boolean.TRUE.equals(order.getPlatformCancelled()))
+                .abandonedCheckout(Boolean.TRUE.equals(order.getAbandonedCheckout()))
                 .platformCancelledAt(order.getPlatformCancelledAt())
                 .build();
     }
