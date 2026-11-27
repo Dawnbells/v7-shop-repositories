@@ -34,6 +34,17 @@ import lombok.extern.slf4j.Slf4j;
 @Slf4j
 public class OrderQueryHelper {
 
+    public static QueryPageRequest<Order> convertOrderListQueryPageRequest(QueryOrderRequest request, IOrderService orderService) {
+        QueryPageRequest<Order> query = convertOrderQueryPageRequest(request, orderService);
+        if (!Boolean.TRUE.equals(request.getIsAudit())) {
+            query.or()
+                    .equals("abandonedCheckout", false)
+                    .equals("abandonedCheckout", null)
+                    .next();
+        }
+        return query;
+    }
+
     public static QueryPageRequest<Order> convertOrderQueryPageRequest(QueryOrderRequest request, IOrderService orderService) {
         SearchType searchType = request.getSearchType();
         String keyword = request.getKeywords() == null ? "" : request.getKeywords().trim();

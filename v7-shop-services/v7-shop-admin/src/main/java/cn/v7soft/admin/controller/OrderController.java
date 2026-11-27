@@ -115,7 +115,7 @@ public class OrderController extends BaseDataRangeController<Order, IOrderServic
             query.setPlatform(WebsiteTypeEnum.SHOPIFY);
             query.setPageNo(1);
             query.setPageSize(IProtectedDataAccessLogService.MAX_STORED_IDS);
-            Page<Order> shopifyOrders = service.findPaginated(OrderQueryHelper.convertOrderQueryPageRequest(query, service),
+            Page<Order> shopifyOrders = service.findPaginated(OrderQueryHelper.convertOrderListQueryPageRequest(query, service),
                     SaSessionUtil.getLoginUser(), SaSessionUtil.getViewMode());
             List<Long> shopifyIds = shopifyOrders.getContent().stream().map(BaseEntity::getId).toList();
             protectedDataAccessLogService.record(IProtectedDataAccessLogService.ACTION_EXPORT,
@@ -144,9 +144,7 @@ public class OrderController extends BaseDataRangeController<Order, IOrderServic
     @Override
     @SuppressWarnings("DuplicatedCode")
     protected QueryPageRequest<Order> convertQueryPageRequest(QueryOrderRequest request) {
-        if (Objects.equals(Boolean.TRUE, request.getIsAudit()) && !StpUtil.hasPermission("order.audit")) {
-            ClientResponseEnum.NO_PERMISSION.throwException();
-        }
+        checkAuditPermission(request);
         if (Objects.equals(Boolean.TRUE, request.getIsContact())) {
             List<Long> privateDeptIds = departmentRepository.findAllPrivateDomainDepartmentIds();
             if (privateDeptIds.isEmpty()) {
@@ -163,7 +161,13 @@ public class OrderController extends BaseDataRangeController<Order, IOrderServic
                 }
             }
         }
-        return OrderQueryHelper.convertOrderQueryPageRequest(request, service);
+        return OrderQueryHelper.convertOrderListQueryPageRequest(request, service);
+    }
+
+    private void checkAuditPermission(QueryOrderRequest request) {
+        if (Boolean.TRUE.equals(request.getIsAudit()) && !StpUtil.hasPermission("order.audit")) {
+            ClientResponseEnum.NO_PERMISSION.throwException();
+        }
     }
 
     @Override
@@ -203,6 +207,7 @@ public class OrderController extends BaseDataRangeController<Order, IOrderServic
     @PostMapping("/download")
     @Operation(summary = "下载订单")
     public Long download(@RequestBody @Valid DownloadOrderRequest request) {
+        checkAuditPermission(request);
         Long taskId = service.download(request);
         recordShopifyExportAccess(request);
         return taskId;

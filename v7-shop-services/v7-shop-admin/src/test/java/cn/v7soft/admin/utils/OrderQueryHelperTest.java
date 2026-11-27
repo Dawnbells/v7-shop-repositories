@@ -1,6 +1,8 @@
 package cn.v7soft.admin.utils;
 
+import cn.v7soft.admin.controller.req.QueryOrderRequest;
 import cn.v7soft.core.controller.request.attributes.QueryAttribute;
+import cn.v7soft.dao.entities.primary.Order;
 import jakarta.persistence.criteria.CriteriaBuilder;
 import jakarta.persistence.criteria.CriteriaQuery;
 import jakarta.persistence.criteria.Path;
@@ -8,6 +10,9 @@ import jakarta.persistence.criteria.Predicate;
 import jakarta.persistence.criteria.Root;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.NullSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.mockito.ArgumentMatchers.any;
@@ -32,6 +37,40 @@ import static org.mockito.Mockito.when;
  * 因此 websiteUrl 字段存储的是纯 host（如 "de.varlar.com"），不带协议头和路径。
  */
 class OrderQueryHelperTest {
+
+    @ParameterizedTest
+    @NullSource
+    @ValueSource(booleans = false)
+    @SuppressWarnings("unchecked")
+    void nonAuditListIncludesOrdinaryAndLegacyOrders(Boolean isAudit) {
+        QueryOrderRequest request = new QueryOrderRequest();
+        request.setIsAudit(isAudit);
+        Root<Order> root = mock(Root.class);
+        Path<Boolean> abandonedCheckout = mock(Path.class);
+        CriteriaBuilder cb = mock(CriteriaBuilder.class);
+        Predicate ordinaryOrder = mock(Predicate.class);
+        Predicate legacyOrder = mock(Predicate.class);
+        when(root.<Boolean>get("abandonedCheckout")).thenReturn(abandonedCheckout);
+        when(cb.equal(abandonedCheckout, false)).thenReturn(ordinaryOrder);
+        when(cb.isNull(abandonedCheckout)).thenReturn(legacyOrder);
+
+        OrderQueryHelper.convertOrderListQueryPageRequest(request, null).toPredicate(root, mock(CriteriaQuery.class), cb);
+
+        verify(cb).or(new Predicate[]{ordinaryOrder, legacyOrder});
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void auditListIncludesAbandonedOrders() {
+        QueryOrderRequest request = new QueryOrderRequest();
+        request.setIsAudit(true);
+        Root<Order> root = mock(Root.class);
+
+        OrderQueryHelper.convertOrderListQueryPageRequest(request, null)
+                .toPredicate(root, mock(CriteriaQuery.class), mock(CriteriaBuilder.class));
+
+        verify(root, never()).get("abandonedCheckout");
+    }
 
     @Test
     @DisplayName("normalizeDomainKeyword: 输入纯 host → 原样返回")
