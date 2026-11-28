@@ -107,20 +107,33 @@ const close = () => {
 const syncOrder = async () => {
   const valid = await formRef.value.validate().catch(() => false)
   if (!valid) return
+  const syncRequest = {
+    id: form.id,
+    createAtMin: form.createAtMin,
+    createAtMax: form.createAtMax,
+  }
   syncLoading.value = true
   try {
-    let result = await countOrders(form)
-    if (result && result.data) {
-      const abandoned = form.syncAbandonedCheckouts ? '，另同步该时间段内的弃单' : ''
+    const result = await countOrders(syncRequest)
+    if (result?.data) {
+      const {
+        count,
+        abandonedCount,
+        syncAbandonedCheckouts = form.syncAbandonedCheckouts,
+      } = result.data
+      let abandoned = ''
+      if (syncAbandonedCheckouts) {
+        abandoned = abandonedCount == null ? '，弃单数暂不可用' : `，弃单数为 ${abandonedCount}`
+      }
       await ElMessageBox.confirm(
-        `该时间段订单数为 ${result.data.count}${abandoned}，是否立即同步到审单队列？`,
+        `该时间段订单数为 ${count}${abandoned}，是否立即同步到审单队列？`,
         '确认同步',
         {
           confirmButtonText: '立即同步',
           cancelButtonText: '取消',
         }
       )
-      let taskResult = await submitSyncOrders(form)
+      const taskResult = await submitSyncOrders(syncRequest)
       const taskId = taskResult?.data ?? taskResult
       if (taskId) {
         tasksStore.addTask({

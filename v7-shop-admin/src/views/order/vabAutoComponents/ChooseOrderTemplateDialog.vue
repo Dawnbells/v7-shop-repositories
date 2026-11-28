@@ -77,19 +77,21 @@ const selectedTemplateStorageKey = computed(() =>
 )
 
 const selectedColumns = computed(() => {
-  if (selectedTemplateId.value) {
-    return templateOptions.value.find((option) => option.id === selectedTemplateId.value)?.columns || []
+  const template = templateOptions.value.find((option) => option.id === selectedTemplateId.value)
+  const columns = template?.columns
+  if (!columns) return []
+  if (
+    isDownloadTemplate.value &&
+    !columns.some((column) => column.fieldKey === 'abandonedCheckout')
+  ) {
+    return [
+      ...columns,
+      { id: 'abandonedCheckout', headerName: '是否是弃单', fieldKey: 'abandonedCheckout' },
+    ]
   }
-  return []
+  return columns
 })
-const selectedColumnIds = computed(() => {
-  if (selectedTemplateId.value) {
-    return templateOptions.value
-      .find((option) => option.id === selectedTemplateId.value)
-      ?.columns?.map((item) => item.id) || []
-  }
-  return []
-})
+const selectedColumnIds = computed(() => selectedColumns.value.map((column) => column.id))
 
 const showEdit = (downloadTemplate: boolean, type: string | undefined) => {
   isDownloadTemplate.value = downloadTemplate

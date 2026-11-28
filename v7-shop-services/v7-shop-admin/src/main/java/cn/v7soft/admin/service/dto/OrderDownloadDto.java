@@ -33,6 +33,8 @@ import lombok.experimental.SuperBuilder;
 @Setter
 @SuperBuilder
 public class OrderDownloadDto {
+    public static final String ABANDONED_CHECKOUT_FIELD = "abandonedCheckout";
+    public static final String ABANDONED_CHECKOUT_HEADER = "是否是弃单";
 
     /**
      * ID
@@ -42,6 +44,7 @@ public class OrderDownloadDto {
      * 是否COD
      */
     private String cod;
+    private String abandonedCheckout;
     /**
      * 总价
      */
@@ -358,6 +361,7 @@ public class OrderDownloadDto {
         return OrderDownloadDto.builder()
                 .id(String.valueOf(order.getId()))
                 .cod(order.getPaymentInfo().getPaymentMethod() == PaymentMethod.COD ? "是" : "否")
+                .abandonedCheckout(Boolean.TRUE.equals(order.getAbandonedCheckout()) ? "是" : "否")
                 .totalAmount(financialInfo.getTotalAmount().setScale(currencyFractionDigits, RoundingMode.HALF_UP).toPlainString())
                 .orderNo(orderNo)
                 .originOrderId(originOrderId)
@@ -437,6 +441,7 @@ public class OrderDownloadDto {
         headerAliasMap.put("deliveryChannel", "渠道");
         headerAliasMap.put("storehouse", "仓库");
         headerAliasMap.put("createTime", "出单时间");
+        headerAliasMap.put(ABANDONED_CHECKOUT_FIELD, ABANDONED_CHECKOUT_HEADER);
         return headerAliasMap;
     }
 
@@ -482,6 +487,7 @@ public class OrderDownloadDto {
         auditHeaderAliasMap.put("checkOrderRemark", "审单备注");
         auditHeaderAliasMap.put("checkOrderReminder", "审单提示");
         auditHeaderAliasMap.put("fromPlatform", "订单来源");
+        auditHeaderAliasMap.put(ABANDONED_CHECKOUT_FIELD, ABANDONED_CHECKOUT_HEADER);
         return auditHeaderAliasMap;
     }
 

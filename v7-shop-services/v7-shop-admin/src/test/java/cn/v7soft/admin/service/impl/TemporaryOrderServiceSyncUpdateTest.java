@@ -4,6 +4,7 @@ import cn.v7soft.admin.controller.req.EditTemporaryOrderRequest;
 import cn.v7soft.admin.controller.req.TemporaryOrderContextInfoRequest;
 import cn.v7soft.admin.controller.req.TemporaryOrderDeliveryInfoRequest;
 import cn.v7soft.admin.controller.req.TemporaryOrderFinancialInfoRequest;
+import cn.v7soft.admin.controller.req.TemporaryOrderItemInfoRequest;
 import cn.v7soft.admin.controller.req.TemporaryOrderPaymentInfoRequest;
 import cn.v7soft.admin.controller.req.TemporaryOrderRiskRecordInfoRequest;
 import cn.v7soft.admin.service.ICompanyService;
@@ -14,6 +15,7 @@ import cn.v7soft.dao.entities.primary.Order;
 import cn.v7soft.dao.entities.primary.OrderLogisticsInfo;
 import cn.v7soft.dao.entities.primary.SystemUser;
 import cn.v7soft.dao.entities.primary.TemporaryOrder;
+import cn.v7soft.dao.entities.primary.TemporaryOrderItemInfo;
 import cn.v7soft.dao.entities.primary.TemporaryOrderRiskRecordInfo;
 import cn.v7soft.dao.enums.BrowserPlatform;
 import cn.v7soft.dao.enums.OrderStatus;
@@ -26,6 +28,8 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
@@ -162,6 +166,99 @@ class TemporaryOrderServiceSyncUpdateTest {
         verify(repository, never()).findByOriginOrderIdForUpdate(anyString());
         verify(orderRepository, never()).findByOriginOrderId(anyString());
         verify(orderRepository).saveAndFlush(reviewedCheckout);
+    }
+
+    @Test
+    void shouldBackfillShoplineCheckoutSkusWhenSourceTimestampIsUnchanged() {
+        EditTemporaryOrderRequest request = shoplineCheckoutRequest();
+        TemporaryOrder existing = shoplineCheckoutWithMissingSku(request);
+        var resolved = new TemporaryOrderItemInfoRequest();
+        resolved.setSkuCode("NEW");
+        resolved.setSkuId(12L);
+        resolved.setSkuName("Resolved after authorization");
+        var kept = new TemporaryOrderItemInfoRequest();
+        kept.setSkuCode("KEEP");
+        request.setItemInfos(List.of(resolved, kept));
+
+        assertFalse(service.synchronizeOrderFromExternalSystem(request, true));
+
+        assertEquals(List.of("NEW", "KEEP"), existing.getItemInfos().stream().map(TemporaryOrderItemInfo::getSkuCode).toList());
+        assertEquals(12L, existing.getItemInfos().get(0).getSkuId());
+        assertEquals("Resolved after authorization", existing.getItemInfos().get(0).getSkuName());
+        verify(repository, atLeastOnce()).saveAndFlush(existing);
+    }
+
+    @Test
+    void shouldKeepSavedShoplineCheckoutSkuWhenIncomingMappingWouldReplaceItAtSameTimestamp() {
+        EditTemporaryOrderRequest request = shoplineCheckoutRequest();
+        TemporaryOrder existing = shoplineCheckoutWithMissingSku(request);
+        var first = new TemporaryOrderItemInfoRequest();
+        first.setSkuCode("NEW");
+        var second = new TemporaryOrderItemInfoRequest();
+        second.setSkuCode("OTHER");
+        request.setItemInfos(List.of(first, second));
+
+        assertFalse(service.synchronizeOrderFromExternalSystem(request, true));
+
+        assertEquals("KEEP", existing.getItemInfos().get(1).getSkuCode());
+        verify(repository, never()).saveAndFlush(existing);
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = WebsiteTypeEnum.class, names = {"SHOPLINE", "SHOPIFY"})
+    void manualCheckoutSyncOverwritesSourceFieldsAndKeepsReviewEdits(WebsiteTypeEnum platform) {
+        EditTemporaryOrderRequest request = request();
+        request.setAbandonedCheckout(true);
+        request.setManualAbandonedCheckoutSync(true);
+        request.setPlatform(platform);
+        request.getContextInfo().setWebsiteId(7L);
+        var mappedItem = new TemporaryOrderItemInfoRequest();
+        mappedItem.setSkuCode("CURRENT-SKU");
+        mappedItem.setSkuName("Current SKU");
+        mappedItem.setQuantity(1);
+        request.setItemInfos(List.of(mappedItem));
+
+        TemporaryOrder existing = existing(true);
+        existing.setAbandonedCheckout(true);
+        existing.setOriginUpdatedAt(request.getOriginUpdatedAt());
+        existing.getItemInfos().add(TemporaryOrderItemInfo.builder().skuCode("OLD-SKU").build());
+        when(repository.findAbandonedCheckoutForUpdate(ORIGIN_ORDER_ID, platform, 7L))
+                .thenReturn(Optional.of(existing));
+        OrderDeliveryInfo reviewedDelivery = new OrderDeliveryInfo();
+        reviewedDelivery.setFirstName("审单收货人");
+        Order reviewedOrder = Order.builder().originOrderId(ORIGIN_ORDER_ID).abandonedCheckout(true)
+                .deliveryInfo(reviewedDelivery).orderStatus(OrderStatus.CONFIRMED).itemInfos(new ArrayList<>()).build();
+        when(orderRepository.findAbandonedCheckoutForUpdate(ORIGIN_ORDER_ID, platform, 7L))
+                .thenReturn(Optional.of(reviewedOrder));
+
+        assertFalse(service.synchronizeOrderFromExternalSystem(request, true));
+
+        assertEquals(request.getDeliveryInfo().getFirstName(), existing.getDeliveryInfo().getFirstName());
+        assertEquals("CURRENT-SKU", existing.getItemInfos().get(0).getSkuCode());
+        assertEquals("CURRENT-SKU", reviewedOrder.getSkuCodes());
+        assertEquals(request.getFinancialInfo().getTotalAmount(), reviewedOrder.getFinancialInfo().getTotalAmount());
+        assertSame(reviewedDelivery, reviewedOrder.getDeliveryInfo());
+        assertEquals(OrderStatus.CONFIRMED, reviewedOrder.getOrderStatus());
+        verify(orderRepository).saveAndFlush(reviewedOrder);
+    }
+
+    private EditTemporaryOrderRequest shoplineCheckoutRequest() {
+        EditTemporaryOrderRequest request = request();
+        request.setAbandonedCheckout(true);
+        request.setPlatform(WebsiteTypeEnum.SHOPLINE);
+        request.getContextInfo().setWebsiteId(7L);
+        return request;
+    }
+
+    private TemporaryOrder shoplineCheckoutWithMissingSku(EditTemporaryOrderRequest request) {
+        TemporaryOrder existing = existing(false);
+        existing.setAbandonedCheckout(true);
+        existing.setOriginUpdatedAt(request.getOriginUpdatedAt());
+        existing.getItemInfos().add(TemporaryOrderItemInfo.builder().skuCode("").build());
+        existing.getItemInfos().add(TemporaryOrderItemInfo.builder().skuCode("KEEP").build());
+        when(repository.findAbandonedCheckoutForUpdate(ORIGIN_ORDER_ID, WebsiteTypeEnum.SHOPLINE, 7L))
+                .thenReturn(Optional.of(existing));
+        return existing;
     }
 
     @Test

@@ -9,6 +9,9 @@ import lombok.Setter;
 @Setter
 public class QueryThirdPartyWebsiteRequest extends BasePageRequest {
 
+    @Schema(title = "店铺唯一标识", example = "example-store", description = "根据 Handle 模糊搜索")
+    private String handle;
+
     @Schema(title = "令牌", example = "example-token", description = "根据令牌过滤")
     private String token;
 

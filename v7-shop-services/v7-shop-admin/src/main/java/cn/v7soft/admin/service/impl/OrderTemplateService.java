@@ -44,13 +44,20 @@ public class OrderTemplateService extends BaseDataRangeService<OrderTemplate, Or
     @Transactional
     public Map<String, String> getHeaderAliasMap(String templateId, Boolean isAudit) {
         Optional<OrderTemplate> orderTemplateOptional = findById(Long.valueOf(templateId));
-        return orderTemplateOptional.map(orderTemplate -> orderTemplate.getColumns().stream().filter(column -> OrderDownloadDto.filterAudit(column, isAudit))
-                .collect(Collectors.toMap(
-                        OrderTemplateColumn::getFieldKey,
-                        OrderTemplateColumn::getHeaderName,
-                        (v1, v2) -> v1,
-                        LinkedHashMap::new
-                ))).orElse(Boolean.TRUE.equals(isAudit) ? OrderDownloadDto.auditHeaderAlias() : OrderDownloadDto.headerAlias());
+        return orderTemplateOptional.map(orderTemplate -> {
+            LinkedHashMap<String, String> headers = orderTemplate.getColumns().stream()
+                    .filter(column -> OrderDownloadDto.filterAudit(column, isAudit))
+                    .collect(Collectors.toMap(
+                            OrderTemplateColumn::getFieldKey,
+                            OrderTemplateColumn::getHeaderName,
+                            (first, second) -> first,
+                            LinkedHashMap::new
+                    ));
+            if (Boolean.TRUE.equals(orderTemplate.getDownloadTemplate())) {
+                headers.putIfAbsent(OrderDownloadDto.ABANDONED_CHECKOUT_FIELD, OrderDownloadDto.ABANDONED_CHECKOUT_HEADER);
+            }
+            return headers;
+        }).orElseGet(() -> Boolean.TRUE.equals(isAudit) ? OrderDownloadDto.auditHeaderAlias() : OrderDownloadDto.headerAlias());
     }
 
     @Override

@@ -1,14 +1,17 @@
 package cn.v7soft.admin.controller;
 
+import cn.hutool.core.util.StrUtil;
 import cn.v7soft.admin.controller.req.CountThirdPartyOrdersRequest;
 import cn.v7soft.admin.controller.req.EditThirdPartyWebsiteRequest;
 import cn.v7soft.admin.controller.req.QueryThirdPartyWebsiteRequest;
 import cn.v7soft.admin.controller.req.SyncThirdPartyOrdersRequest;
-import cn.v7soft.core.controller.request.DeleteRequest;
 import cn.v7soft.admin.controller.resp.CountThirdPartyOrderResponse;
 import cn.v7soft.admin.controller.resp.ThirdPartyWebsiteResponse;
 import cn.v7soft.admin.service.IThirdPartyWebsiteService;
 import cn.v7soft.common.controller.BaseDataRangeController;
+import cn.v7soft.core.controller.request.DeleteRequest;
+import cn.v7soft.core.controller.request.QueryPageRequest;
+import cn.v7soft.core.controller.request.attributes.LikeAttribute;
 import cn.v7soft.core.enums.ClientResponseEnum;
 import cn.v7soft.dao.entities.primary.ThirdPartyWebsite;
 import cn.v7soft.dao.enums.CurrencyMode;
@@ -30,6 +33,13 @@ public class ThirdPartyWebsiteController extends BaseDataRangeController<ThirdPa
 
     protected ThirdPartyWebsiteController(IThirdPartyWebsiteService service) {
         super(service);
+    }
+
+    @Override
+    protected QueryPageRequest<ThirdPartyWebsite> convertQueryPageRequest(QueryThirdPartyWebsiteRequest request) {
+        String handle = StrUtil.trim(request.getHandle());
+        return super.convertQueryPageRequest(request)
+                .addConstraint(StrUtil.isNotBlank(handle), LikeAttribute.builder().name("handle").value(handle).build());
     }
 
     @Override

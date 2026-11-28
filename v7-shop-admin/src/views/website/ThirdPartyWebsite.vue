@@ -2,31 +2,18 @@
   <div class="third-website-container auto-height-container">
     <vab-query-form>
       <vab-query-form-top-panel>
-        <el-form inline label-width="49px" :model="queryForm" @submit.prevent>
-          <el-form-item label="标题">
-            <el-input v-model="queryForm.title" clearable placeholder="请输入标题" />
-          </el-form-item>
-          <el-form-item v-show="!fold" label="标题">
-            <el-input v-model="queryForm.title" clearable placeholder="请输入标题" />
+        <el-form inline :model="queryForm" @submit.prevent="queryData">
+          <el-form-item label="店铺唯一标识">
+            <el-input
+              v-model.trim="queryForm.handle"
+              clearable
+              placeholder="请输入店铺 Handle"
+              @clear="queryData"
+            />
           </el-form-item>
           <el-form-item>
-            <el-button
-              :icon="Search"
-              :loading="listLoading"
-              native-type="submit"
-              type="primary"
-              @click="queryData"
-            >
+            <el-button :icon="Search" :loading="listLoading" native-type="submit" type="primary">
               查询
-            </el-button>
-            <el-button class="hidden-xs-only" text type="primary" @click="handleFold">
-              <span v-if="fold">展开</span>
-              <span v-else>合并</span>
-              <vab-icon
-                class="vab-dropdown"
-                :class="{ 'vab-dropdown-active': fold }"
-                icon="arrow-up-s-line"
-              />
             </el-button>
           </el-form-item>
         </el-form>
@@ -165,22 +152,29 @@ const $baseMessage = inject<any>('$baseMessage')
 const editRef = ref<any>(null)
 const tableRef = ref<any>(null)
 const orderSyncRef = ref<any>(null)
-const fold = ref<boolean>(true)
 const list = ref<any>([])
 const listLoading = ref<boolean>(true)
 const total = ref<any>(0)
 const selectRows = ref<any>([])
-const queryForm = reactive<any>({
+const queryForm = reactive({
+  handle: '',
   pageNo: 1,
   pageSize: 20,
 })
+let latestListRequest = 0
 
 const fetchData = async () => {
+  const requestId = ++latestListRequest
   listLoading.value = true
-  const { data } = await page(queryForm)
-  list.value = data.list
-  total.value = data.total
-  listLoading.value = false
+  try {
+    const { data } = await page({ ...queryForm })
+    if (requestId === latestListRequest) {
+      list.value = data.list
+      total.value = data.total
+    }
+  } finally {
+    if (requestId === latestListRequest) listLoading.value = false
+  }
 }
 
 const handleSizeChange = (value: number) => {
@@ -197,10 +191,6 @@ const handleCurrentChange = (value: number) => {
 const queryData = () => {
   queryForm.pageNo = 1
   fetchData()
-}
-
-const handleFold = () => {
-  fold.value = !fold.value
 }
 
 const setSelectRows = (value: string) => {

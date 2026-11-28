@@ -130,6 +130,7 @@ const downloadOrderTemplateFieldOptions = [
   { label: '订单ID', value: 'id' },
   { label: '原单号ID', value: 'originOrderId' },
   { label: '是否COD', value: 'cod' },
+  { label: '是否是弃单', value: 'abandonedCheckout' },
   { label: '总价', value: 'totalAmount' },
   { label: '订单编号', value: 'orderNo' },
   { label: '商品ID', value: 'productId' },

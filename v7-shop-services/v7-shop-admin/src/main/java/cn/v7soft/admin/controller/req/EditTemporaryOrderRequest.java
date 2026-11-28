@@ -12,6 +12,7 @@ import cn.v7soft.dao.entities.primary.TemporaryOrderContextInfo;
 import cn.v7soft.dao.entities.primary.TemporaryOrderItemInfo;
 import cn.v7soft.dao.entities.primary.TemporaryOrderRiskRecordInfo;
 import cn.v7soft.dao.enums.WebsiteTypeEnum;
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import io.swagger.v3.oas.annotations.media.Schema;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
@@ -65,6 +66,9 @@ public class EditTemporaryOrderRequest extends IdRequest {
 
     @Schema(description = "来源平台弃单")
     private Boolean abandonedCheckout;
+
+    @JsonIgnore
+    private boolean manualAbandonedCheckoutSync;
 
     @Schema(description = "来源平台订单最后更新时间")
     private LocalDateTime originUpdatedAt;

@@ -10,4 +10,6 @@ import lombok.experimental.SuperBuilder;
 @SuperBuilder
 public class CountThirdPartyOrderResponse extends IdResponse {
     private int count;
+    private boolean syncAbandonedCheckouts;
+    private Long abandonedCount;
 }

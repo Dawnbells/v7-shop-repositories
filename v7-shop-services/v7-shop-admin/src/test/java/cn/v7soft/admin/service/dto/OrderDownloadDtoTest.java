@@ -1,22 +1,34 @@
 package cn.v7soft.admin.service.dto;
 
+import cn.hutool.poi.excel.ExcelUtil;
+import cn.v7soft.admin.service.impl.OrderTemplateService;
 import cn.v7soft.dao.entities.meta.OrderDeliveryInfo;
 import cn.v7soft.dao.entities.meta.OrderFinancialInfo;
 import cn.v7soft.dao.entities.meta.OrderPaymentInfo;
 import cn.v7soft.dao.entities.primary.Order;
 import cn.v7soft.dao.entities.primary.OrderContextInfo;
 import cn.v7soft.dao.entities.primary.OrderItemInfo;
+import cn.v7soft.dao.entities.primary.OrderTemplate;
+import cn.v7soft.dao.entities.primary.OrderTemplateColumn;
+import cn.v7soft.dao.enums.AddressOrder;
 import cn.v7soft.dao.enums.CheckStatus;
 import cn.v7soft.dao.enums.OrderStatus;
 import cn.v7soft.dao.enums.PaymentMethod;
+import cn.v7soft.dao.repositories.primary.OrderTemplateRepository;
+import org.apache.poi.ss.usermodel.WorkbookFactory;
+import org.junit.jupiter.api.Test;
+
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.util.List;
-import cn.v7soft.dao.entities.primary.OrderTemplateColumn;
-import cn.v7soft.dao.enums.AddressOrder;
-import org.junit.jupiter.api.Test;
+import java.util.Optional;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 class OrderDownloadDtoTest {
 
@@ -104,6 +116,55 @@ class OrderDownloadDtoTest {
                 .isTrue();
         assertThat(OrderDownloadDto.filterAudit(column("storehouse"), false))
                 .isTrue();
+    }
+
+    @Test
+    void exportsAbandonedFlagWithPreviouslySavedDownloadTemplate() throws IOException {
+        OrderTemplateRepository repository = mock(OrderTemplateRepository.class);
+        when(repository.findById(1L)).thenReturn(Optional.of(OrderTemplate.builder()
+                .downloadTemplate(true).columns(List.of(column("orderNo"))).build()));
+        var headers = new OrderTemplateService(repository).getHeaderAliasMap("1", true);
+        Order abandoned = order();
+        abandoned.setAbandonedCheckout(true);
+        Order regular = order();
+        regular.setAbandonedCheckout(false);
+        Order legacy = order();
+        legacy.setAbandonedCheckout(null);
+
+        var bytes = new ByteArrayOutputStream();
+        try (var writer = ExcelUtil.getBigWriter()) {
+            writer.setHeaderAlias(headers);
+            writer.setOnlyAlias(true);
+            writer.write(List.of(OrderDownloadDto.convert(abandoned), OrderDownloadDto.convert(regular), OrderDownloadDto.convert(legacy)));
+            writer.flush(bytes);
+        }
+
+        try (var workbook = WorkbookFactory.create(new ByteArrayInputStream(bytes.toByteArray()))) {
+            var sheet = workbook.getSheetAt(0);
+            assertThat(sheet.getRow(0).getCell(0).getStringCellValue()).isEqualTo("orderNo");
+            assertThat(sheet.getRow(0).getCell(1).getStringCellValue()).isEqualTo("是否是弃单");
+            assertThat(sheet.getRow(1).getCell(1).getStringCellValue()).isEqualTo("是");
+            assertThat(sheet.getRow(2).getCell(1).getStringCellValue()).isEqualTo("否");
+            assertThat(sheet.getRow(3).getCell(1).getStringCellValue()).isEqualTo("否");
+        }
+    }
+
+    @Test
+    void retainsConfiguredAbandonedHeaderAndUploadTemplateColumns() {
+        OrderTemplateRepository repository = mock(OrderTemplateRepository.class);
+        var customFlag = OrderTemplateColumn.builder().fieldKey("abandonedCheckout").headerName("弃单标记").build();
+        when(repository.findById(1L)).thenReturn(Optional.of(OrderTemplate.builder()
+                .downloadTemplate(true).columns(List.of(customFlag, column("orderNo"))).build()));
+        when(repository.findById(2L)).thenReturn(Optional.of(OrderTemplate.builder()
+                .downloadTemplate(false).columns(List.of(column("orderId"))).build()));
+        OrderTemplateService service = new OrderTemplateService(repository);
+
+        var downloadHeaders = service.getHeaderAliasMap("1", false);
+        assertThat(downloadHeaders.keySet()).containsExactly("abandonedCheckout", "orderNo");
+        assertThat(downloadHeaders).containsEntry("abandonedCheckout", "弃单标记");
+        assertThat(service.getHeaderAliasMap("2", true)).containsOnlyKeys("orderId");
+        assertThat(OrderDownloadDto.headerAlias()).containsEntry("abandonedCheckout", "是否是弃单");
+        assertThat(OrderDownloadDto.auditHeaderAlias()).containsEntry("abandonedCheckout", "是否是弃单");
     }
 
     private Order order() {

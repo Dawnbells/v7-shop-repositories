@@ -3,6 +3,7 @@ package cn.v7soft.admin.service.impl;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.locks.Lock;
 import java.util.concurrent.locks.ReentrantLock;
@@ -16,6 +17,7 @@ import org.springframework.transaction.annotation.Transactional;
 import cn.hutool.core.util.StrUtil;
 import cn.hutool.json.JSONUtil;
 import cn.v7soft.admin.controller.req.EditTemporaryOrderRequest;
+import cn.v7soft.admin.controller.req.TemporaryOrderItemInfoRequest;
 import cn.v7soft.admin.service.ICompanyService;
 import cn.v7soft.admin.service.ITemporaryOrderService;
 import cn.v7soft.admin.service.dto.TemporaryOrderDto;
@@ -115,10 +117,11 @@ public class TemporaryOrderService extends BaseDataRangeService<TemporaryOrder, 
         TemporaryOrder temporaryOrder = existed.orElseGet(() -> TemporaryOrder.builder().build());
         String previousOriginId = temporaryOrder.getOriginOrderId();
         boolean legacyCheckout = !created && abandonedCheckout && !originId.equals(previousOriginId);
-        if (!created && abandonedCheckout && temporaryOrder.getOriginUpdatedAt() != null
-                && request.getOriginUpdatedAt() != null) {
+        if (!created && abandonedCheckout && !request.isManualAbandonedCheckoutSync()
+                && temporaryOrder.getOriginUpdatedAt() != null && request.getOriginUpdatedAt() != null) {
             int updateOrder = request.getOriginUpdatedAt().compareTo(temporaryOrder.getOriginUpdatedAt());
-            if (updateOrder <= 0 && !legacyCheckout) {
+            if (!legacyCheckout && (updateOrder < 0
+                    || (updateOrder == 0 && !canBackfillShoplineCheckoutSkus(temporaryOrder, request)))) {
                 return false;
             }
             if (updateOrder < 0) {
@@ -154,6 +157,24 @@ public class TemporaryOrderService extends BaseDataRangeService<TemporaryOrder, 
         return repository.findAbandonedCheckoutForUpdate(checkoutId, platform, websiteId)
                 .or(() -> repository.findAbandonedCheckoutForUpdate("abandoned:" + websiteId + ":" + legacyCheckoutId,
                         platform, websiteId));
+    }
+
+    private boolean canBackfillShoplineCheckoutSkus(TemporaryOrder order, EditTemporaryOrderRequest request) {
+        if (request.getPlatform() != WebsiteTypeEnum.SHOPLINE || request.getItemInfos() == null
+                || order.getItemInfos() == null || request.getItemInfos().size() != order.getItemInfos().size()) {
+            return false;
+        }
+        Map<String, Long> remaining = request.getItemInfos().stream()
+                .map(TemporaryOrderItemInfoRequest::getSkuCode)
+                .filter(StrUtil::isNotBlank)
+                .collect(Collectors.groupingBy(code -> code, Collectors.counting()));
+        for (TemporaryOrderItemInfo item : order.getItemInfos()) {
+            String code = item.getSkuCode();
+            if (StrUtil.isNotBlank(code) && remaining.merge(code, -1L, Long::sum) < 0) {
+                return false;
+            }
+        }
+        return remaining.values().stream().anyMatch(count -> count > 0);
     }
 
     @Override
