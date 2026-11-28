@@ -28,6 +28,7 @@ import cn.v7soft.dao.entities.primary.SystemUser;
 import cn.v7soft.dao.entities.primary.TemporaryOrder;
 import cn.v7soft.dao.entities.primary.TemporaryOrderItemInfo;
 import cn.v7soft.dao.entities.primary.TemporaryOrderRiskRecordInfo;
+import cn.v7soft.dao.enums.WebsiteTypeEnum;
 import cn.v7soft.dao.repositories.primary.OrderRepository;
 import cn.v7soft.dao.repositories.primary.SystemUserRepository;
 import cn.v7soft.dao.repositories.primary.TemporaryOrderRepository;
@@ -101,27 +102,58 @@ public class TemporaryOrderService extends BaseDataRangeService<TemporaryOrder, 
 
         Company company = this.companyService.companyCached(request.getCompanyId());
         TenantContext.setCurrentTenant(company.getId(), company);
-        Optional<TemporaryOrder> existed = repository.findByOriginOrderIdForUpdate(request.getOriginOrderId());
+        boolean abandonedCheckout = Boolean.TRUE.equals(request.getAbandonedCheckout());
+        String originId = request.getOriginOrderId();
+        Long websiteId = request.getContextInfo().getWebsiteId();
+        Optional<TemporaryOrder> existed = abandonedCheckout
+                ? findAbandonedCheckoutForUpdate(originId, request.getPlatform(), websiteId)
+                : repository.findByOriginOrderIdForUpdate(originId);
         ClientResponseEnum.PARAMETER_ILLEGAL.assertTrue(existed.isEmpty() || updateExisting,
                 "已存在相同的原始订单ID：" + request.getOriginOrderId());
 
         boolean created = existed.isEmpty();
         TemporaryOrder temporaryOrder = existed.orElseGet(() -> TemporaryOrder.builder().build());
-        if (!created && Boolean.TRUE.equals(request.getAbandonedCheckout())
-                && temporaryOrder.getOriginUpdatedAt() != null && request.getOriginUpdatedAt() != null
-                && !request.getOriginUpdatedAt().isAfter(temporaryOrder.getOriginUpdatedAt())) {
-            return false;
+        String previousOriginId = temporaryOrder.getOriginOrderId();
+        boolean legacyCheckout = !created && abandonedCheckout && !originId.equals(previousOriginId);
+        if (!created && abandonedCheckout && temporaryOrder.getOriginUpdatedAt() != null
+                && request.getOriginUpdatedAt() != null) {
+            int updateOrder = request.getOriginUpdatedAt().compareTo(temporaryOrder.getOriginUpdatedAt());
+            if (updateOrder <= 0 && !legacyCheckout) {
+                return false;
+            }
+            if (updateOrder < 0) {
+                temporaryOrder.setOriginOrderId(originId);
+                saveAndFlush(temporaryOrder);
+                if (Boolean.TRUE.equals(temporaryOrder.getReviewed())) {
+                    orderRepository.findAbandonedCheckoutForUpdate(previousOriginId, request.getPlatform(), websiteId)
+                            .ifPresent(order -> {
+                                order.setOriginOrderId(originId);
+                                orderRepository.saveAndFlush(order);
+                            });
+                }
+                return false;
+            }
         }
         fillTemporaryOrder(temporaryOrder, request, owner);
         saveAndFlush(temporaryOrder);
 
         if (!created && Boolean.TRUE.equals(temporaryOrder.getReviewed())) {
-            updateReviewedOrder(temporaryOrder);
+            Optional<Order> reviewedOrder = abandonedCheckout
+                    ? orderRepository.findAbandonedCheckoutForUpdate(previousOriginId, request.getPlatform(), websiteId)
+                    : orderRepository.findByOriginOrderId(previousOriginId);
+            reviewedOrder.ifPresent(order -> updateReviewedOrder(order, temporaryOrder));
         }
-        if (!created && Boolean.TRUE.equals(temporaryOrder.getCustomerCancelled())) {
+        if (!created && !abandonedCheckout && Boolean.TRUE.equals(temporaryOrder.getCustomerCancelled())) {
             applyCustomerCancelledToOrder(temporaryOrder.getOriginOrderId());
         }
         return created;
+    }
+
+    private Optional<TemporaryOrder> findAbandonedCheckoutForUpdate(String checkoutId, WebsiteTypeEnum platform, Long websiteId) {
+        String legacyCheckoutId = platform == WebsiteTypeEnum.SHOPIFY ? ShopifyGraphqlOrderAdapter.legacyId(checkoutId) : checkoutId;
+        return repository.findAbandonedCheckoutForUpdate(checkoutId, platform, websiteId)
+                .or(() -> repository.findAbandonedCheckoutForUpdate("abandoned:" + websiteId + ":" + legacyCheckoutId,
+                        platform, websiteId));
     }
 
     @Override
@@ -212,27 +244,25 @@ public class TemporaryOrderService extends BaseDataRangeService<TemporaryOrder, 
     /**
      * 已转正式订单：更新来源、金额、支付、商品、归属与风控信息；收货信息、审单状态与备注、机审结果、物流、建联记录以审单为准不覆盖
      */
-    private void updateReviewedOrder(TemporaryOrder temporaryOrder) {
-        orderRepository.findByOriginOrderId(temporaryOrder.getOriginOrderId()).ifPresent(order -> {
-            Order latestOrder = TemporaryOrderDto.convert(temporaryOrder).toOrderInfo();
-            order.setOwner(latestOrder.getOwner());
-            order.setCompanyId(latestOrder.getCompanyId());
-            order.setFrom(latestOrder.getFrom());
-            order.setFromUrl(latestOrder.getFromUrl());
-            order.setPlatform(latestOrder.getPlatform());
-            order.setOriginOrderId(latestOrder.getOriginOrderId());
-            order.setOrderTime(latestOrder.getOrderTime());
-            order.setAbandonedCheckout(latestOrder.getAbandonedCheckout());
-            order.setPaymentInfo(latestOrder.getPaymentInfo());
-            order.setFinancialInfo(latestOrder.getFinancialInfo());
-            order.setContextInfo(latestOrder.getContextInfo());
-            if (order.getPiiRedactedAt() == null) {
-                order.setRiskInfo(latestOrder.getRiskInfo());
-            }
-            replaceOrderItems(order, latestOrder.getItemInfos());
-            refreshOrderItemSummary(order);
-            orderRepository.saveAndFlush(order);
-        });
+    private void updateReviewedOrder(Order order, TemporaryOrder temporaryOrder) {
+        Order latestOrder = TemporaryOrderDto.convert(temporaryOrder).toOrderInfo();
+        order.setOwner(latestOrder.getOwner());
+        order.setCompanyId(latestOrder.getCompanyId());
+        order.setFrom(latestOrder.getFrom());
+        order.setFromUrl(latestOrder.getFromUrl());
+        order.setPlatform(latestOrder.getPlatform());
+        order.setOriginOrderId(latestOrder.getOriginOrderId());
+        order.setOrderTime(latestOrder.getOrderTime());
+        order.setAbandonedCheckout(latestOrder.getAbandonedCheckout());
+        order.setPaymentInfo(latestOrder.getPaymentInfo());
+        order.setFinancialInfo(latestOrder.getFinancialInfo());
+        order.setContextInfo(latestOrder.getContextInfo());
+        if (order.getPiiRedactedAt() == null) {
+            order.setRiskInfo(latestOrder.getRiskInfo());
+        }
+        replaceOrderItems(order, latestOrder.getItemInfos());
+        refreshOrderItemSummary(order);
+        orderRepository.saveAndFlush(order);
     }
 
     private void replaceOrderItems(Order order, List<OrderItemInfo> latestItemInfos) {

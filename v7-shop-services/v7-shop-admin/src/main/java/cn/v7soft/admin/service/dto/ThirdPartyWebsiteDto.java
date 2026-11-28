@@ -49,13 +49,6 @@ public class ThirdPartyWebsiteDto extends IdDto {
         return ShopifyAccessMode.isPublicApp(accessMode);
     }
 
-    public String abandonedCheckoutOriginId(String checkoutId) {
-        if (checkoutId == null || checkoutId.isBlank()) {
-            throw new IllegalArgumentException("弃单响应缺少结账 ID");
-        }
-        return "abandoned:" + getId() + ":" + checkoutId;
-    }
-
     public static ThirdPartyWebsiteDto convert(ThirdPartyWebsite thirdPartyWebsite) {
         return ThirdPartyWebsiteDto.builder()
                 .id(String.valueOf(thirdPartyWebsite.getId()))

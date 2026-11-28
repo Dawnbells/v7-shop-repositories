@@ -135,6 +135,36 @@ class TemporaryOrderServiceSyncUpdateTest {
     }
 
     @Test
+    void shouldMigrateLegacyCheckoutIdInPlaceWithoutLookingUpRegularOrders() {
+        EditTemporaryOrderRequest request = request();
+        request.setAbandonedCheckout(true);
+        request.setOriginOrderId("gid://shopify/AbandonedCheckout/" + ORIGIN_ORDER_ID);
+        request.getContextInfo().setWebsiteId(7L);
+        TemporaryOrder existing = existing(true);
+        String legacyId = "abandoned:7:" + ORIGIN_ORDER_ID;
+        existing.setOriginOrderId(legacyId);
+        existing.setAbandonedCheckout(true);
+        existing.setOriginUpdatedAt(request.getOriginUpdatedAt());
+        when(repository.findAbandonedCheckoutForUpdate(request.getOriginOrderId(), WebsiteTypeEnum.SHOPIFY, 7L))
+                .thenReturn(Optional.empty());
+        when(repository.findAbandonedCheckoutForUpdate(legacyId, WebsiteTypeEnum.SHOPIFY, 7L))
+                .thenReturn(Optional.of(existing));
+        Order reviewedCheckout = Order.builder().originOrderId(legacyId).abandonedCheckout(true)
+                .itemInfos(new ArrayList<>()).build();
+        when(orderRepository.findAbandonedCheckoutForUpdate(legacyId, WebsiteTypeEnum.SHOPIFY, 7L))
+                .thenReturn(Optional.of(reviewedCheckout));
+
+        assertFalse(service.synchronizeOrderFromExternalSystem(request, true));
+
+        assertEquals(request.getOriginOrderId(), existing.getOriginOrderId());
+        assertEquals(request.getOriginOrderId(), reviewedCheckout.getOriginOrderId());
+        verify(repository).findAbandonedCheckoutForUpdate(request.getOriginOrderId(), WebsiteTypeEnum.SHOPIFY, 7L);
+        verify(repository, never()).findByOriginOrderIdForUpdate(anyString());
+        verify(orderRepository, never()).findByOriginOrderId(anyString());
+        verify(orderRepository).saveAndFlush(reviewedCheckout);
+    }
+
+    @Test
     void shouldUpdateReviewedOrderWithoutTouchingDeliveryAndReviewFields() {
         TemporaryOrder existing = existing(true);
         when(repository.findByOriginOrderIdForUpdate(ORIGIN_ORDER_ID)).thenReturn(Optional.of(existing));

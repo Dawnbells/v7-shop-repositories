@@ -187,6 +187,16 @@ public class ShopifyOrderSyncService implements IShopifyOrderSyncService {
               }
             }
             """.formatted(ABANDONED_LINE_ITEMS);
+    private static final String ABANDONED_PRODUCT_VARIANTS_QUERY = """
+            query ShopifyAbandonedProductVariants($id: ID!, $cursor: String) {
+              product(id: $id) {
+                variants(first: 100, after: $cursor) {
+                  pageInfo { hasNextPage endCursor }
+                  nodes { legacyResourceId sku }
+                }
+              }
+            }
+            """;
 
     private static final String CANCEL_CHECK_LINE_ITEM_SELECTION = "currentQuantity";
     private static final String CANCEL_CHECK_SELECTION = "id legacyResourceId cancelledAt updatedAt"
@@ -322,21 +332,55 @@ public class ShopifyOrderSyncService implements IShopifyOrderSyncService {
 
         int created = 0;
         Map<String, Map<String, String>> metafieldsCache = new HashMap<>();
+        Map<String, List<AbandonedCheckoutMapping.Variant>> variantsCache = new HashMap<>();
         for (int i = 0; i < checkouts.size(); i++) {
             JSONObject checkout = checkouts.getJSONObject(i);
             if (StrUtil.isNotBlank(checkout.getStr("completedAt"))) {
                 continue;
             }
-            String originId = website.abandonedCheckoutOriginId(
-                    ShopifyGraphqlOrderAdapter.legacyId(checkout.getStr("id")));
+            String originId = AbandonedCheckoutMapping.checkoutId(checkout.getStr("id"));
             completeLineItems(website, checkout, ABANDONED_LINE_ITEMS_QUERY, "node");
             JSONObject order = ShopifyGraphqlOrderAdapter.toRestOrder(checkout, metafieldsCache);
             order.set("id", originId);
-            if (convertShopifyOrderToTemporary(website, website.getOwner(), order, true, metafieldsCache, true)) {
+            var lineSkus = AbandonedCheckoutMapping.mapLineSkus(order, WebsiteTypeEnum.SHOPIFY, productId ->
+                    variantsCache.computeIfAbsent(productId, id -> fetchCheckoutVariants(website, id)));
+            if (convertShopifyOrderToTemporary(website, website.getOwner(), order, true, metafieldsCache, lineSkus)) {
                 created++;
             }
         }
         return new AbandonedCheckoutPage(next, created);
+    }
+
+    private List<AbandonedCheckoutMapping.Variant> fetchCheckoutVariants(ThirdPartyWebsiteDto website, String productId) {
+        List<AbandonedCheckoutMapping.Variant> variants = new ArrayList<>();
+        Set<String> seenCursors = new LinkedHashSet<>();
+        Map<String, Object> variables = new HashMap<>();
+        variables.put("id", ShopifyGraphqlOrderAdapter.productGid(productId));
+        String cursor = null;
+        do {
+            variables.put("cursor", cursor);
+            JSONObject data = graphqlClient.execute(website, ABANDONED_PRODUCT_VARIANTS_QUERY, variables).data();
+            if (data != null && data.containsKey("product") && data.getJSONObject("product") == null) {
+                log.warn("Shopify checkout product not found: websiteId={}, productId={}", website.getId(), productId);
+                return List.of();
+            }
+            JSONObject product = data == null ? null : data.getJSONObject("product");
+            JSONObject connection = product == null ? null : product.getJSONObject("variants");
+            JSONArray nodes = ShopifyGraphqlOrderAdapter.connectionNodes(connection);
+            JSONObject pageInfo = connection == null ? null : connection.getJSONObject("pageInfo");
+            cursor = connection == null ? null : nextCursor(connection);
+            if (nodes == null || pageInfo == null || pageInfo.getBool("hasNextPage") == null
+                    || (Boolean.TRUE.equals(pageInfo.getBool("hasNextPage")) && cursor == null)
+                    || (cursor != null && !seenCursors.add(cursor))) {
+                throw ServiceResponseEnum.ERR_SHOPIFY_GRAPHQL.newException(website.getId(),
+                        "Shopify 弃单商品款式分页返回不完整: " + productId);
+            }
+            for (int i = 0; i < nodes.size(); i++) {
+                JSONObject variant = nodes.getJSONObject(i);
+                variants.add(new AbandonedCheckoutMapping.Variant(variant.getStr("legacyResourceId"), variant.getStr("sku")));
+            }
+        } while (cursor != null);
+        return variants;
     }
 
     @Override
@@ -873,13 +917,14 @@ public class ShopifyOrderSyncService implements IShopifyOrderSyncService {
     private boolean convertShopifyOrderToTemporary(ThirdPartyWebsiteDto website, SystemUserDto owner,
                                                    JSONObject order, boolean updateExisting,
                                                    Map<String, Map<String, String>> metafieldsCache) {
-        return convertShopifyOrderToTemporary(website, owner, order, updateExisting, metafieldsCache, false);
+        return convertShopifyOrderToTemporary(website, owner, order, updateExisting, metafieldsCache, null);
     }
 
     private boolean convertShopifyOrderToTemporary(ThirdPartyWebsiteDto website, SystemUserDto owner,
                                                    JSONObject order, boolean updateExisting,
                                                    Map<String, Map<String, String>> metafieldsCache,
-                                                   boolean abandonedCheckout) {
+                                                   List<AbandonedCheckoutMapping.LineSku> checkoutSkus) {
+        boolean abandonedCheckout = checkoutSkus != null;
         CurrencyMode currencyMode = website.getCurrencyMode() != null ? website.getCurrencyMode() : CurrencyMode.SHOP_MONEY;
         String moneyKey = currencyMode == CurrencyMode.PRESENTMENT_MONEY ? "presentment_money" : "shop_money";
 
@@ -912,7 +957,7 @@ public class ShopifyOrderSyncService implements IShopifyOrderSyncService {
         log.debug("Shopify order IP/UA: websiteId={}, handle={}, orderId={}, resolvedRemoteIp={}, ua={}",
                 website.getId(), website.getHandle(), order.getStr("id"), riskInfo.getRemoteIp(), riskInfo.getUa());
         request.setRiskInfo(riskInfo);
-        request.setItemInfos(buildItemInfos(order, moneyKey, owner, productMetafieldsMap));
+        request.setItemInfos(buildItemInfos(order, moneyKey, owner, productMetafieldsMap, abandonedCheckout));
         request.setAbandonedCheckout(abandonedCheckout);
         request.setCustomerCancelled(!abandonedCheckout && isCustomerCancelled(order));
         request.setOriginUpdatedAt(parseShopifyDateTime(order.getStr("updated_at")));
@@ -920,6 +965,9 @@ public class ShopifyOrderSyncService implements IShopifyOrderSyncService {
         // 归属人优先级：归属人账号(telephone) > 归属人(name) > 第三方商城归属(website owner)
         applyOwnerFromMetafields(request.getContextInfo(), order, productMetafieldsMap, owner.getCompanyId());
 
+        if (abandonedCheckout) {
+            AbandonedCheckoutMapping.logMapping(request, checkoutSkus);
+        }
         return temporaryOrderService.synchronizeOrderFromExternalSystem(request, updateExisting);
     }
 
@@ -1208,7 +1256,8 @@ public class ShopifyOrderSyncService implements IShopifyOrderSyncService {
     }
 
     private List<TemporaryOrderItemInfoRequest> buildItemInfos(JSONObject order, String moneyKey, SystemUserDto owner,
-                                                               Map<String, Map<String, String>> productMetafieldsMap) {
+                                                                Map<String, Map<String, String>> productMetafieldsMap,
+                                                                boolean abandonedCheckout) {
         JSONArray lineItems = order.getJSONArray("line_items");
         if (lineItems == null || lineItems.isEmpty()) {
             return List.of();
@@ -1218,7 +1267,7 @@ public class ShopifyOrderSyncService implements IShopifyOrderSyncService {
         for (int i = 0; i < lineItems.size(); i++) {
             JSONObject lineItem = lineItems.getJSONObject(i);
             if (lineItem != null) {
-                String code = resolveSkuCode(lineItem, productMetafieldsMap);
+                String code = resolveSkuCode(lineItem, productMetafieldsMap, abandonedCheckout);
                 if (StrUtil.isNotBlank(code)) {
                     skuCodes.add(code.trim());
                 }
@@ -1265,7 +1314,7 @@ public class ShopifyOrderSyncService implements IShopifyOrderSyncService {
             // 按下单时的数量原样接入，不使用订单编辑/退款后的 current_quantity
             item.setQuantity(lineItem.getInt("quantity", 0));
 
-            String skuCode = resolveSkuCode(lineItem, productMetafieldsMap);
+            String skuCode = resolveSkuCode(lineItem, productMetafieldsMap, abandonedCheckout);
             item.setSkuCode(skuCode);
             ProductSKU matchedSku = skuMap.get(skuCode);
             if (matchedSku != null) {
@@ -1327,10 +1376,11 @@ public class ShopifyOrderSyncService implements IShopifyOrderSyncService {
     /**
      * SKU 编码优先级：metafield sku_code_high > 商品行 sku > metafield sku_code
      */
-    private String resolveSkuCode(JSONObject lineItem, Map<String, Map<String, String>> productMetafieldsMap) {
+    private String resolveSkuCode(JSONObject lineItem, Map<String, Map<String, String>> productMetafieldsMap,
+                                  boolean abandonedCheckout) {
         String skuCode = StrUtil.blankToDefault(lineItem.getStr("sku"), "").trim();
         String shopifyProductId = lineItem.getStr("product_id");
-        if (StrUtil.isBlank(shopifyProductId)) {
+        if (abandonedCheckout || StrUtil.isBlank(shopifyProductId)) {
             return skuCode;
         }
         Map<String, String> metafields = productMetafieldsMap.getOrDefault(shopifyProductId, Map.of());

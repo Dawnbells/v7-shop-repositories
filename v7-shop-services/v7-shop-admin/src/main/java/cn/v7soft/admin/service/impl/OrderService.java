@@ -339,6 +339,9 @@ public class OrderService extends BaseDataRangeService<Order, OrderRepository> i
         // 机审 DTO 可能在取消检查前已读取；加锁后以数据库的最新状态为准。
         TemporaryOrder temporaryOrder = temporaryOrderRepository.findByIdForUpdate(temporaryOrderId)
                 .orElseThrow(() -> ClientResponseEnum.PARAMETER_ILLEGAL.newException("临时订单不存在：" + temporaryOrderId));
+        if (Boolean.TRUE.equals(temporaryOrder.getAbandonedCheckout())) {
+            order.setOriginOrderId(temporaryOrder.getOriginOrderId());
+        }
         // 来源平台已取消只写平台取消字段，审单状态保持不变
         if (Boolean.TRUE.equals(temporaryOrder.getCustomerCancelled()) && !Boolean.TRUE.equals(order.getPlatformCancelled())) {
             order.setPlatformCancelled(true);

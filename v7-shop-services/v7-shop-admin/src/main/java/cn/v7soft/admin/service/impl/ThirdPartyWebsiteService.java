@@ -456,23 +456,64 @@ public class ThirdPartyWebsiteService extends BaseDataRangeService<ThirdPartyWeb
             throw new IllegalStateException("SHOPLINE 弃单列表返回不完整");
         }
         int created = 0;
+        Map<String, List<AbandonedCheckoutMapping.Variant>> variantsCache = new HashMap<>();
         for (int i = 0; i < checkouts.size(); i++) {
             JSONObject checkout = checkouts.getJSONObject(i);
             if (!"open".equals(checkout.getStr("status")) || StrUtil.isNotBlank(checkout.getStr("completed_at"))
                     || "recovered".equals(checkout.getStr("recovery_status"))) {
                 continue;
             }
-            checkout.set("id", website.abandonedCheckoutOriginId(checkout.getStr("id")));
+            AbandonedCheckoutMapping.checkoutId(checkout.getStr("id"));
             checkout.set("current_total_price", checkout.getStr("total_price"));
             checkout.set("current_total_discounts", checkout.getStr("total_discounts"));
             checkout.set("current_total_tax", checkout.getStr("total_tax"));
             checkout.set("currency", StrUtil.blankToDefault(checkout.getStr("presentment_currency"), checkout.getStr("currency")));
             checkout.set("buyer_note", checkout.getStr("note"));
-            if (convertShoplineOrderToTemporary(website, website.getOwner(), checkout, true, true)) {
+            var lineSkus = AbandonedCheckoutMapping.mapLineSkus(checkout, WebsiteTypeEnum.SHOPLINE, productId ->
+                    variantsCache.computeIfAbsent(productId, id -> fetchCheckoutVariants(website, id)));
+            if (convertShoplineOrderToTemporary(website, website.getOwner(), checkout, true, lineSkus)) {
                 created++;
             }
         }
         return new AbandonedCheckoutPage(extractNextPageInfo(response.getHeaders()), created);
+    }
+
+    private List<AbandonedCheckoutMapping.Variant> fetchCheckoutVariants(ThirdPartyWebsiteDto website, String productId) {
+        List<AbandonedCheckoutMapping.Variant> variants = new ArrayList<>();
+        Set<String> seenCursors = new HashSet<>();
+        String cursor = null;
+        do {
+            UriComponentsBuilder builder = UriComponentsBuilder.fromHttpUrl(buildApiUrl(website.getHandle(), "products"))
+                    .pathSegment(productId, "variants.json").queryParam("limit", 250);
+            if (cursor == null) {
+                builder.queryParam("fields", "id,sku");
+            } else {
+                builder.queryParam("page_info", cursor);
+            }
+            URI uri = builder.build(true).toUri();
+            ResponseEntity<String> response;
+            try {
+                response = callShoplineApi(website.getHandle(), () ->
+                        restTemplate.exchange(uri, HttpMethod.GET, buildHttpEntity(website.getToken()), String.class));
+            } catch (HttpClientErrorException.NotFound e) {
+                log.warn("SHOPLINE checkout product not found: websiteId={}, productId={}", website.getId(), productId);
+                return List.of();
+            }
+            JSONObject body = StrUtil.isBlank(response.getBody()) ? null : JSONUtil.parseObj(response.getBody());
+            JSONArray nodes = body == null || body.containsKey("errors") ? null : body.getJSONArray("variants");
+            if (nodes == null) {
+                throw new IllegalStateException("SHOPLINE 弃单商品款式列表返回不完整: " + productId);
+            }
+            for (int i = 0; i < nodes.size(); i++) {
+                JSONObject variant = nodes.getJSONObject(i);
+                variants.add(new AbandonedCheckoutMapping.Variant(variant.getStr("id"), variant.getStr("sku")));
+            }
+            cursor = extractNextPageInfo(response.getHeaders());
+            if (cursor != null && !seenCursors.add(cursor)) {
+                throw new IllegalStateException("SHOPLINE 弃单商品款式列表返回了重复的分页游标: " + productId);
+            }
+        } while (cursor != null);
+        return variants;
     }
 
     // ==================== 内部方法 ====================
@@ -571,11 +612,13 @@ public class ThirdPartyWebsiteService extends BaseDataRangeService<ThirdPartyWeb
                 .build();
     }
     private boolean convertShoplineOrderToTemporary(ThirdPartyWebsiteDto website, SystemUserDto owner, JSONObject order, boolean updateExisting) {
-        return convertShoplineOrderToTemporary(website, owner, order, updateExisting, false);
+        return convertShoplineOrderToTemporary(website, owner, order, updateExisting, null);
     }
 
     private boolean convertShoplineOrderToTemporary(ThirdPartyWebsiteDto website, SystemUserDto owner,
-                                                   JSONObject order, boolean updateExisting, boolean abandonedCheckout) {
+                                                   JSONObject order, boolean updateExisting,
+                                                   List<AbandonedCheckoutMapping.LineSku> checkoutSkus) {
+        boolean abandonedCheckout = checkoutSkus != null;
         CurrencyMode currencyMode = website.getCurrencyMode() != null ? website.getCurrencyMode() : CurrencyMode.SHOP_MONEY;
         String moneyKey = currencyMode == CurrencyMode.PRESENTMENT_MONEY ? "presentment_money" : "shop_money";
 
@@ -607,11 +650,14 @@ public class ThirdPartyWebsiteService extends BaseDataRangeService<ThirdPartyWeb
         request.setPaymentInfo(buildPaymentInfo(order));
         request.setContextInfo(buildContextInfo(website, owner, order, moneyKey));
         request.setRiskInfo(buildRiskInfo(order));
-        request.setItemInfos(buildItemInfos(order, moneyKey, owner, productMetafieldsMap));
+        request.setItemInfos(buildItemInfos(order, moneyKey, owner, productMetafieldsMap, abandonedCheckout));
 
         // 归属人优先级：归属人账号(telephone) > 归属人(name) > 第三方商城归属(website owner)
         applyOwnerFromMetafields(request.getContextInfo(), order, productMetafieldsMap);
 
+        if (abandonedCheckout) {
+            AbandonedCheckoutMapping.logMapping(request, checkoutSkus);
+        }
         return temporaryOrderService.synchronizeOrderFromExternalSystem(request, updateExisting);
     }
 
@@ -872,7 +918,8 @@ public class ThirdPartyWebsiteService extends BaseDataRangeService<ThirdPartyWeb
     }
 
     private List<TemporaryOrderItemInfoRequest> buildItemInfos(JSONObject order, String moneyKey, SystemUserDto owner,
-                                                                Map<String, Map<String, String>> productMetafieldsMap) {
+                                                                Map<String, Map<String, String>> productMetafieldsMap,
+                                                                boolean abandonedCheckout) {
         JSONArray lineItems = order.getJSONArray("line_items");
         if (lineItems == null || lineItems.isEmpty()) {
             return List.of();
@@ -882,7 +929,7 @@ public class ThirdPartyWebsiteService extends BaseDataRangeService<ThirdPartyWeb
         for (int i = 0; i < lineItems.size(); i++) {
             JSONObject lineItem = lineItems.getJSONObject(i);
             if (lineItem != null) {
-                String code = resolveSkuCode(lineItem, productMetafieldsMap);
+                String code = resolveSkuCode(lineItem, productMetafieldsMap, abandonedCheckout);
                 if (StrUtil.isNotBlank(code)) {
                     skuCodes.add(code.trim());
                 }
@@ -927,7 +974,7 @@ public class ThirdPartyWebsiteService extends BaseDataRangeService<ThirdPartyWeb
             item.setBarcode("");
             item.setQuantity(Integer.parseInt(StrUtil.blankToDefault(lineItem.getStr("quantity"), "0")));
 
-            String skuCode = resolveSkuCode(lineItem, productMetafieldsMap);
+            String skuCode = resolveSkuCode(lineItem, productMetafieldsMap, abandonedCheckout);
             item.setSkuCode(skuCode);
             ProductSKU matchedSku = skuMap.get(skuCode);
             if (matchedSku != null) {
@@ -961,10 +1008,11 @@ public class ThirdPartyWebsiteService extends BaseDataRangeService<ThirdPartyWeb
         return items;
     }
 
-    private String resolveSkuCode(JSONObject lineItem, Map<String, Map<String, String>> productMetafieldsMap) {
+    private String resolveSkuCode(JSONObject lineItem, Map<String, Map<String, String>> productMetafieldsMap,
+                                  boolean abandonedCheckout) {
         String skuCode = StrUtil.blankToDefault(lineItem.getStr("sku"), "").trim();
         String shoplineProductId = lineItem.getStr("product_id");
-        if (StrUtil.isBlank(shoplineProductId)) {
+        if (abandonedCheckout || StrUtil.isBlank(shoplineProductId)) {
             return skuCode;
         }
         Map<String, String> metafields = productMetafieldsMap.getOrDefault(shoplineProductId, Map.of());

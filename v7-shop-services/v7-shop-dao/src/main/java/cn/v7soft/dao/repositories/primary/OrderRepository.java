@@ -14,6 +14,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 import cn.v7soft.core.repository.BaseRepository;
 import cn.v7soft.dao.entities.primary.Order;
+import cn.v7soft.dao.enums.WebsiteTypeEnum;
 
 public interface OrderRepository extends BaseRepository<Order> {
 
@@ -79,12 +80,20 @@ public interface OrderRepository extends BaseRepository<Order> {
             """)
     int findEarlierOrdersByName(@Param("firstName") String firstName, @Param("lastName") String lastName, @Param("countryCode") String countryCode);
 
-    @Query("SELECT o FROM Order o WHERE o.originOrderId = :orderId")
+    @Query("SELECT o FROM Order o WHERE o.originOrderId = :orderId AND coalesce(o.abandonedCheckout, false) = false")
     Optional<Order> findByOriginOrderId(@Param("orderId") String orderId);
 
     @Lock(LockModeType.PESSIMISTIC_WRITE)
-    @Query("SELECT o FROM Order o WHERE o.originOrderId = :orderId")
+    @Query("SELECT o FROM Order o WHERE o.originOrderId = :orderId AND coalesce(o.abandonedCheckout, false) = false")
     Optional<Order> findByOriginOrderIdForUpdate(@Param("orderId") String orderId);
+
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("""
+            SELECT o FROM Order o WHERE o.originOrderId = :checkoutId AND o.abandonedCheckout = true
+            AND o.platform = :platform AND o.contextInfo.websiteId = :websiteId
+            """)
+    Optional<Order> findAbandonedCheckoutForUpdate(@Param("checkoutId") String checkoutId,
+            @Param("platform") WebsiteTypeEnum platform, @Param("websiteId") Long websiteId);
 
     @Query(value = """
             select o.* from t_orders o
