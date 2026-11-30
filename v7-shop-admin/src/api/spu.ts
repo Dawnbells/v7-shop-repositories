@@ -1,10 +1,11 @@
 import request from '/@/utils/request'
 
-export function page(data: any) {
+export function page(data: any, params?: { productSummaryOnly: boolean }) {
   return request({
     url: '/spu/page',
     method: 'post',
     data,
+    params,
   })
 }
 

@@ -158,10 +158,13 @@ const queryForm = reactive<any>({
 
 const fetchData = async () => {
   listLoading.value = true
-  const { data } = await page(queryForm)
-  list.value = data.list
-  total.value = data.total
-  listLoading.value = false
+  try {
+    const { data } = await page(queryForm, { productSummaryOnly: true })
+    list.value = data.list
+    total.value = data.total
+  } finally {
+    listLoading.value = false
+  }
 }
 
 const handleSizeChange = (value: number) => {
