@@ -71,10 +71,22 @@
 
             <el-table-column align="center" label="操作" width="300">
               <template #default="{ row }">
-                <el-button text type="primary" @click="handleAddProduct(props.row, row)">
+                <el-button
+                  text
+                  type="primary"
+                  :loading="openingProduct?.mode === 'edit' && openingProduct.id === row.id"
+                  :disabled="Boolean(openingProduct)"
+                  @click="handleAddProduct(props.row, row)"
+                >
                   编辑
                 </el-button>
-                <el-button text type="primary" @click="handleProductTranslate(props.row, row)">
+                <el-button
+                  text
+                  type="primary"
+                  :loading="openingProduct?.mode === 'copy' && openingProduct.id === row.id"
+                  :disabled="Boolean(openingProduct)"
+                  @click="handleAddProduct(props.row, row, 'copy')"
+                >
                   复制
                 </el-button>
                 <el-button text type="primary" @click="handleProductAITranslate(props.row, row)">
@@ -138,7 +150,7 @@
 <script lang="ts" setup>
 import { Delete, EditPen, Plus, Search, Switch } from '@element-plus/icons-vue'
 import { doDelete as doDeleteProduct } from '/@/api/product'
-import { doDelete, page, switchOpen } from '/@/api/spu'
+import { doDelete, getProductDetail, page, switchOpen } from '/@/api/spu'
 import { useAclStore } from '/@/store/modules/acl'
 import { hasPermission } from '/@/utils/permission'
 
@@ -170,6 +182,7 @@ const list = ref<any>([])
 const listLoading = ref<boolean>(true)
 const total = ref<any>(0)
 const selectRows = ref<any>([])
+const openingProduct = ref<{ id: string; mode: 'edit' | 'copy' }>()
 const queryForm = reactive<any>({
   pageNo: 1,
   pageSize: 20,
@@ -177,10 +190,13 @@ const queryForm = reactive<any>({
 
 const fetchData = async () => {
   listLoading.value = true
-  const { data } = await page(queryForm)
-  list.value = data.list
-  total.value = data.total
-  listLoading.value = false
+  try {
+    const { data } = await page(queryForm, { deferProductDetails: true })
+    list.value = data.list
+    total.value = data.total
+  } finally {
+    listLoading.value = false
+  }
 }
 
 const handleSizeChange = (value: number) => {
@@ -215,15 +231,27 @@ const handleEdit = (row = {}) => {
   editRef.value.showEdit(row)
 }
 
-const handleAddProduct = (row: any, product: any) => {
-  productEditRef.value.showEdit(product, row)
-}
+const handleAddProduct = async (row: any, product: any, mode: 'edit' | 'copy' = 'edit') => {
+  if (openingProduct.value) return
 
-const handleProductTranslate = (row: any, product: any) => {
-  const newProduct = { ...product }
-  newProduct.id = undefined
-  newProduct.language = undefined
-  productEditRef.value.showEdit(newProduct, row, { sourceProductId: product.id })
+  let detail = product
+  if (product && row.productDetailsDeferred) {
+    openingProduct.value = { id: product.id, mode }
+    try {
+      const { data } = await getProductDetail(row.id, product.id)
+      detail = data
+    } finally {
+      openingProduct.value = undefined
+    }
+  }
+
+  if (mode === 'copy') {
+    productEditRef.value.showEdit({ ...detail, id: undefined, language: undefined }, row, {
+      sourceProductId: detail.id,
+    })
+  } else {
+    productEditRef.value.showEdit(detail, row)
+  }
 }
 
 const handleEditCurrencyExchangeRate = (row: any) => {

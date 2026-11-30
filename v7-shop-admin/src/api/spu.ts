@@ -1,11 +1,18 @@
 import request from '/@/utils/request'
 
-export function page(data: any, params?: { productSummaryOnly: boolean }) {
+export function page(data: any, params?: { productSummaryOnly?: boolean; deferProductDetails?: boolean }) {
   return request({
     url: '/spu/page',
     method: 'post',
     data,
     params,
+  })
+}
+
+export function getProductDetail(spuId: string | number, productId: string | number) {
+  return request({
+    url: `/spu/${spuId}/products/${productId}`,
+    method: 'get',
   })
 }
 
