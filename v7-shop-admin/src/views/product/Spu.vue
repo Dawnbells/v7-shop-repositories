@@ -182,13 +182,18 @@ const list = ref<any>([])
 const listLoading = ref<boolean>(true)
 const total = ref<any>(0)
 const selectRows = ref<any>([])
-const openingProduct = ref<{ id: string; mode: 'edit' | 'copy' }>()
+const openingProduct = shallowRef<{ id: string; mode: 'edit' | 'copy' }>()
 const queryForm = reactive<any>({
   pageNo: 1,
   pageSize: 20,
 })
 
+const clearOpeningProduct = () => {
+  openingProduct.value = undefined
+}
+
 const fetchData = async () => {
+  clearOpeningProduct()
   listLoading.value = true
   try {
     const { data } = await page(queryForm, { deferProductDetails: true })
@@ -236,12 +241,14 @@ const handleAddProduct = async (row: any, product: any, mode: 'edit' | 'copy' = 
 
   let detail = product
   if (product && row.productDetailsDeferred) {
-    openingProduct.value = { id: product.id, mode }
+    const request = { id: product.id, mode }
+    openingProduct.value = request
     try {
       const { data } = await getProductDetail(row.id, product.id)
+      if (openingProduct.value !== request) return
       detail = data
     } finally {
-      openingProduct.value = undefined
+      if (openingProduct.value === request) clearOpeningProduct()
     }
   }
 
@@ -325,6 +332,8 @@ const handleSwitchOpen = (
 onActivated(() => {
   tableRef.value.doLayout()
 })
+onDeactivated(clearOpeningProduct)
+onBeforeUnmount(clearOpeningProduct)
 
 onBeforeMount(() => {
   fetchData()
