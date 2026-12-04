@@ -307,6 +307,30 @@ public class OrderDownloadDto {
         return region.split("/")[0];
     }
 
+    // 下载和审单回传的商品字段必须对应同一条明细。
+    static OrderItemInfo selectSpreadsheetItem(Order order) {
+        List<OrderItemInfo> items = order.getItemInfos();
+        if (items == null || items.isEmpty()) {
+            return null;
+        }
+
+        OrderItemInfo first = items.get(0);
+        if (order.getPlatform() == WebsiteTypeEnum.SHOPLINE && isFreeCustomizationFee(first)) {
+            return items.stream()
+                    .filter(item -> !isFreeCustomizationFee(item))
+                    .findFirst()
+                    .orElse(first);
+        }
+        return first;
+    }
+
+    private static boolean isFreeCustomizationFee(OrderItemInfo item) {
+        return StrUtil.equalsIgnoreCase("Customize fee", StrUtil.trim(item.getTitle()))
+                && StrUtil.isBlank(item.getSkuCode())
+                && item.getSellPrice() != null
+                && item.getSellPrice().signum() == 0;
+    }
+
     public static OrderDownloadDto convert(Order order) {
         return convert(order, AddressOrder.REVERSE);
     }
@@ -321,7 +345,7 @@ public class OrderDownloadDto {
         OrderBotCheckInfo botOrderCheckInfo = order.getBotOrderCheckInfo();
         OrderFinancialInfo financialInfo = order.getFinancialInfo();
         List<OrderItemInfo> orderItemInfos = order.getItemInfos();
-        OrderItemInfo orderItemInfo = orderItemInfos.isEmpty() ? null : orderItemInfos.get(0);
+        OrderItemInfo orderItemInfo = selectSpreadsheetItem(order);
         String orderNoAlias = order.getOrderNoAlias();
         String orderNo = StrUtil.isBlank(orderNoAlias) ? String.valueOf(order.getId()) : orderNoAlias;
 

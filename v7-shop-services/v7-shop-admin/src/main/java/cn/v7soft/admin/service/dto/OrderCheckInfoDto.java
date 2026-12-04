@@ -182,8 +182,8 @@ public class OrderCheckInfoDto {
 
     public void fillChangeOrder(Order order) {
         Long uploadedQuantity = parseUploadedQuantity();
-        if (order.getItemInfos() != null && !order.getItemInfos().isEmpty()) {
-            OrderItemInfo orderItemInfo = order.getItemInfos().get(0);
+        OrderItemInfo orderItemInfo = OrderDownloadDto.selectSpreadsheetItem(order);
+        if (orderItemInfo != null) {
             if (chineseName != null) {
                 orderItemInfo.setMerchandise(chineseName);
             }

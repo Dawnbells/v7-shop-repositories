@@ -14,6 +14,7 @@ import cn.v7soft.dao.enums.AddressOrder;
 import cn.v7soft.dao.enums.CheckStatus;
 import cn.v7soft.dao.enums.OrderStatus;
 import cn.v7soft.dao.enums.PaymentMethod;
+import cn.v7soft.dao.enums.WebsiteTypeEnum;
 import cn.v7soft.dao.repositories.primary.OrderTemplateRepository;
 import org.apache.poi.ss.usermodel.WorkbookFactory;
 import org.junit.jupiter.api.Test;
@@ -23,6 +24,7 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Optional;
 
@@ -101,6 +103,55 @@ class OrderDownloadDtoTest {
 
         assertThat(dto.getQuantity()).isEqualTo("7");
         assertThat(dto.getItemQuantity()).isEqualTo("2");
+    }
+
+    @Test
+    void exportsShoplineProductInsteadOfFreeCustomizationFee() throws IOException {
+        Order order = order();
+        order.setPlatform(WebsiteTypeEnum.SHOPLINE);
+        order.getFinancialInfo().setTotalAmount(new BigDecimal("550.00"));
+        order.setItemInfos(List.of(
+                OrderItemInfo.builder().title("Customize fee").merchandise("Customize fee")
+                        .skuCode("").quantity(1L).sellPrice(BigDecimal.ZERO).build(),
+                OrderItemInfo.builder().title("Seat covers").merchandise("座椅套").specTitle("蓝色")
+                        .skuCode("CST70905ZDM9P").quantity(1L).sellPrice(new BigDecimal("550.00")).build()));
+
+        var headers = new LinkedHashMap<String, String>();
+        var auditHeaders = OrderDownloadDto.auditHeaderAlias();
+        for (String key : List.of("itemPrice", "merchandise", "totalAmount")) {
+            headers.put(key, auditHeaders.get(key));
+        }
+        var bytes = new ByteArrayOutputStream();
+        try (var writer = ExcelUtil.getBigWriter()) {
+            writer.setHeaderAlias(headers);
+            writer.setOnlyAlias(true);
+            writer.write(List.of(OrderDownloadDto.convert(order)));
+            writer.flush(bytes);
+        }
+
+        try (var workbook = WorkbookFactory.create(new ByteArrayInputStream(bytes.toByteArray()))) {
+            var sheet = workbook.getSheetAt(0);
+            assertThat(sheet.getRow(0).getCell(0).getStringCellValue()).isEqualTo("单价");
+            assertThat(sheet.getRow(1).getCell(0).getStringCellValue()).isEqualTo("550.00");
+            assertThat(sheet.getRow(1).getCell(1).getStringCellValue()).isEqualTo("座椅套");
+            assertThat(sheet.getRow(1).getCell(2).getStringCellValue()).isEqualTo("550.00");
+        }
+    }
+
+    @Test
+    void keepsFreeShoplineProductAsFirstItem() {
+        Order order = order();
+        order.setPlatform(WebsiteTypeEnum.SHOPLINE);
+        order.setItemInfos(List.of(
+                OrderItemInfo.builder().title("Free product").skuCode("FREE-PRODUCT")
+                        .quantity(1L).sellPrice(BigDecimal.ZERO).build(),
+                OrderItemInfo.builder().title("Paid product").skuCode("PAID-PRODUCT")
+                        .quantity(1L).sellPrice(BigDecimal.TEN).build()));
+
+        OrderDownloadDto dto = OrderDownloadDto.convert(order);
+
+        assertThat(dto.getProductName()).isEqualTo("Free product");
+        assertThat(dto.getItemPrice()).isEqualTo("0.00");
     }
 
     @Test

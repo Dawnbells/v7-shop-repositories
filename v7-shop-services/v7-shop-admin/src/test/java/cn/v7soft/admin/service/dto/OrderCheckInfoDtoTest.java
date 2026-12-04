@@ -3,8 +3,10 @@ package cn.v7soft.admin.service.dto;
 import cn.v7soft.dao.entities.primary.Order;
 import cn.v7soft.dao.entities.primary.OrderItemInfo;
 import cn.v7soft.dao.entities.primary.OrderLogisticsInfo;
+import cn.v7soft.dao.enums.WebsiteTypeEnum;
 import org.junit.jupiter.api.Test;
 
+import java.math.BigDecimal;
 import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -89,6 +91,26 @@ class OrderCheckInfoDtoTest {
 
         assertThat(order.getQuantity()).isEqualTo(3L);
         assertThat(item.getQuantity()).isEqualTo(1L);
+    }
+
+    @Test
+    void appliesUploadedProductFieldsToShoplineProductAfterCustomizationFee() {
+        Order order = new Order();
+        order.setPlatform(WebsiteTypeEnum.SHOPLINE);
+        OrderItemInfo fee = OrderItemInfo.builder().title("Customize fee").merchandise("Customize fee")
+                .skuCode("").sellPrice(BigDecimal.ZERO).build();
+        OrderItemInfo product = OrderItemInfo.builder().title("Seat covers")
+                .skuCode("CST70905ZDM9P").sellPrice(new BigDecimal("550.00")).build();
+        order.setItemInfos(List.of(fee, product));
+        OrderCheckInfoDto dto = new OrderCheckInfoDto();
+        dto.setChineseName("座椅套");
+        dto.setProductPackage("蓝色");
+
+        dto.fillChangeOrder(order);
+
+        assertThat(product.getMerchandise()).isEqualTo("座椅套");
+        assertThat(product.getSpecTitle()).isEqualTo("蓝色");
+        assertThat(fee.getMerchandise()).isEqualTo("Customize fee");
     }
 
     @Test
