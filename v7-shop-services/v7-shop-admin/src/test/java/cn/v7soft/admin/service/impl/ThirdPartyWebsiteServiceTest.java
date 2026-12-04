@@ -6,6 +6,7 @@ import cn.v7soft.admin.controller.req.CountThirdPartyOrdersRequest;
 import cn.v7soft.admin.controller.req.EditTemporaryOrderRequest;
 import cn.v7soft.admin.controller.req.SyncThirdPartyOrdersRequest;
 import cn.v7soft.admin.controller.req.TemporaryOrderContextInfoRequest;
+import cn.v7soft.admin.controller.req.TemporaryOrderItemInfoRequest;
 import cn.v7soft.admin.service.*;
 import cn.v7soft.admin.service.dto.ShoplineOrderLoadResult;
 import cn.v7soft.admin.service.dto.ThirdPartyWebsiteDto;
@@ -28,6 +29,7 @@ import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InjectMocks;
@@ -367,6 +369,67 @@ class ThirdPartyWebsiteServiceTest {
             assertEquals(new BigDecimal("49.99"), req.getItemInfos().get(0).getSellPrice());
             assertEquals(2, req.getItemInfos().get(0).getQuantity());
             assertEquals("SKU-001", req.getItemInfos().get(0).getSkuName());
+        }
+
+        @ParameterizedTest
+        @EnumSource(SyncMode.class)
+        void excludesFreeCustomizationFeeBeforeLookingUpProducts(SyncMode mode) {
+            JSONObject order = buildShoplineOrder();
+            order.set("current_total_price", "550.00");
+            JSONObject product = order.getJSONArray("line_items").getJSONObject(0)
+                    .set("title", "Seat covers").set("product_id", "seat-covers")
+                    .set("sku", "CST70905ZDM9P").set("quantity", 1).set("price", "550.00");
+            JSONObject fee = new JSONObject().set("title", "Customize fee").set("product_id", "customization")
+                    .set("sku", "CUSTOM-FEE").set("quantity", 1).set("price", "0.00")
+                    .set("price_set", new JSONObject().set("shop_money", new JSONObject().set("amount", "0.00")));
+            order.set("line_items", List.of(fee, product));
+            URI productMetafields = URI.create("https://test-shop.myshopline.com/admin/openapi/v20260901/"
+                    + "products/seat-covers/metafields.json?namespace=xyz");
+            when(restTemplate.exchange(eq(productMetafields), eq(HttpMethod.GET), any(HttpEntity.class), eq(String.class)))
+                    .thenReturn(ResponseEntity.ok("{\"metafields\":[]}"));
+            ArgumentCaptor<EditTemporaryOrderRequest> request = ArgumentCaptor.forClass(EditTemporaryOrderRequest.class);
+            when(temporaryOrderService.synchronizeOrderFromExternalSystem(request.capture(), eq(mode == SyncMode.MANUAL)))
+                    .thenReturn(true);
+
+            ShoplineOrderLoadResult result = ReflectionTestUtils.invokeMethod(
+                    service, "convertAndSaveOrders", buildWebsiteDto(), new JSONArray(List.of(order)), mode, null);
+
+            assertEquals(1, result.getCreatedCount());
+            assertEquals(1, request.getValue().getItemInfos().size());
+            TemporaryOrderItemInfoRequest item = request.getValue().getItemInfos().get(0);
+            assertEquals("Seat covers", item.getTitle());
+            assertEquals("CST70905ZDM9P", item.getSkuCode());
+            assertEquals(1, item.getQuantity());
+            assertEquals(new BigDecimal("550.00"), item.getSellPrice());
+            assertEquals(new BigDecimal("550.00"), request.getValue().getFinancialInfo().getTotalAmount());
+            verify(productSKUService).listBySkuCodes(List.of("CST70905ZDM9P"), 1L);
+            verify(restTemplate).exchange(eq(productMetafields), eq(HttpMethod.GET), any(HttpEntity.class), eq(String.class));
+            verifyNoMoreInteractions(restTemplate);
+        }
+
+        @Test
+        void keepsPaidCustomizationOtherFreeProductsAndCustomizationWithUnknownPrice() {
+            JSONObject order = buildShoplineOrder();
+            order.set("line_items", List.of(
+                    new JSONObject().set("name", " customize fee ").set("price", "0").set("quantity", 1),
+                    new JSONObject().set("title", "Customize fee").set("sku", "FREE-FEE").set("quantity", 1)
+                            .set("price_set", new JSONObject().set("presentment_money", new JSONObject().set("amount", "0.00"))),
+                    new JSONObject().set("title", "Customize fee").set("sku", "PAID-FEE").set("quantity", 1)
+                            .set("price_set", new JSONObject().set("presentment_money", new JSONObject().set("amount", "5.50"))),
+                    new JSONObject().set("title", "Gift").set("sku", "GIFT").set("price", "0.00").set("quantity", 1),
+                    new JSONObject().set("title", "Customize fee").set("sku", "UNKNOWN-FEE").set("quantity", 1)));
+            ThirdPartyWebsiteDto website = buildWebsiteDto();
+            website.setCurrencyMode(CurrencyMode.PRESENTMENT_MONEY);
+            ArgumentCaptor<EditTemporaryOrderRequest> request = ArgumentCaptor.forClass(EditTemporaryOrderRequest.class);
+            when(temporaryOrderService.synchronizeOrderFromExternalSystem(request.capture(), eq(true))).thenReturn(true);
+
+            invokeConvertAndSaveOrders(website, new JSONArray(List.of(order)));
+
+            List<TemporaryOrderItemInfoRequest> items = request.getValue().getItemInfos();
+            assertEquals(List.of("PAID-FEE", "GIFT", "UNKNOWN-FEE"),
+                    items.stream().map(TemporaryOrderItemInfoRequest::getSkuCode).toList());
+            assertEquals(new BigDecimal("5.50"), items.get(0).getSellPrice());
+            assertEquals(new BigDecimal("0.00"), items.get(1).getSellPrice());
         }
 
         @Test

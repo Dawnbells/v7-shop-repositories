@@ -678,10 +678,11 @@ public class ThirdPartyWebsiteService extends BaseDataRangeService<ThirdPartyWeb
         boolean abandonedCheckout = checkoutSkus != null;
         CurrencyMode currencyMode = website.getCurrencyMode() != null ? website.getCurrencyMode() : CurrencyMode.SHOP_MONEY;
         String moneyKey = currencyMode == CurrencyMode.PRESENTMENT_MONEY ? "presentment_money" : "shop_money";
+        List<JSONObject> lineItems = collectOrderLineItems(order, moneyKey, abandonedCheckout);
 
         // 收集 line_items 中所有不重复的 Shopline product_id，批量获取 metafields
         Map<String, Map<String, String>> productMetafieldsMap = fetchMetafieldsForLineItems(
-                website.getHandle(), website.getToken(), order);
+                website.getHandle(), website.getToken(), lineItems);
 
         EditTemporaryOrderRequest request = new EditTemporaryOrderRequest();
         request.setCompanyId(owner.getCompanyId());
@@ -708,10 +709,10 @@ public class ThirdPartyWebsiteService extends BaseDataRangeService<ThirdPartyWeb
         request.setPaymentInfo(buildPaymentInfo(order));
         request.setContextInfo(buildContextInfo(website, owner, order, moneyKey));
         request.setRiskInfo(buildRiskInfo(order));
-        request.setItemInfos(buildItemInfos(order, moneyKey, owner, productMetafieldsMap, abandonedCheckout));
+        request.setItemInfos(buildItemInfos(lineItems, moneyKey, owner, productMetafieldsMap, abandonedCheckout));
 
         // 归属人优先级：归属人账号(telephone) > 归属人(name) > 第三方商城归属(website owner)
-        applyOwnerFromMetafields(request.getContextInfo(), order, productMetafieldsMap);
+        applyOwnerFromMetafields(request.getContextInfo(), lineItems, productMetafieldsMap);
 
         if (abandonedCheckout) {
             AbandonedCheckoutMapping.logMapping(request, checkoutSkus);
@@ -897,22 +898,41 @@ public class ThirdPartyWebsiteService extends BaseDataRangeService<ThirdPartyWeb
         return info;
     }
 
-    /**
-     * 收集订单 line_items 中所有不重复的 Shopline product_id，批量获取 metafields。
-     */
-    private Map<String, Map<String, String>> fetchMetafieldsForLineItems(String handle, String token, JSONObject order) {
+    private List<JSONObject> collectOrderLineItems(JSONObject order, String moneyKey, boolean abandonedCheckout) {
         JSONArray lineItems = order.getJSONArray("line_items");
         if (lineItems == null || lineItems.isEmpty()) {
-            return Map.of();
+            return List.of();
         }
-        Set<String> productIds = new LinkedHashSet<>();
+
+        List<JSONObject> items = new ArrayList<>(lineItems.size());
         for (int i = 0; i < lineItems.size(); i++) {
             JSONObject lineItem = lineItems.getJSONObject(i);
-            if (lineItem != null) {
-                String pid = lineItem.getStr("product_id");
-                if (StrUtil.isNotBlank(pid)) {
-                    productIds.add(pid);
-                }
+            if (lineItem != null && (abandonedCheckout || !isFreeCustomizationFee(lineItem, moneyKey))) {
+                items.add(lineItem);
+            }
+        }
+        return items;
+    }
+
+    private boolean isFreeCustomizationFee(JSONObject lineItem, String moneyKey) {
+        String title = StrUtil.blankToDefault(lineItem.getStr("title"), lineItem.getStr("name"));
+        if (!StrUtil.equalsIgnoreCase("Customize fee", StrUtil.trim(title))) {
+            return false;
+        }
+        BigDecimal price = readMoneyAmount(lineItem, "price_set", moneyKey, "price");
+        return price != null && price.signum() == 0;
+    }
+
+    /**
+     * 收集订单商品中所有不重复的 Shopline product_id，批量获取 metafields。
+     */
+    private Map<String, Map<String, String>> fetchMetafieldsForLineItems(String handle, String token,
+                                                                      List<JSONObject> lineItems) {
+        Set<String> productIds = new LinkedHashSet<>();
+        for (JSONObject lineItem : lineItems) {
+            String productId = lineItem.getStr("product_id");
+            if (StrUtil.isNotBlank(productId)) {
+                productIds.add(productId);
             }
         }
         if (productIds.isEmpty()) {
@@ -926,20 +946,14 @@ public class ThirdPartyWebsiteService extends BaseDataRangeService<ThirdPartyWeb
      * 优先级：归属人账号(telephone) > 归属人(name) > 第三方商城归属(website owner，即当前默认值)。
      */
     private void applyOwnerFromMetafields(TemporaryOrderContextInfoRequest contextInfo,
-                                          JSONObject order,
+                                          List<JSONObject> lineItems,
                                           Map<String, Map<String, String>> productMetafieldsMap) {
         if (contextInfo == null || productMetafieldsMap.isEmpty()) {
             return;
         }
         // 取第一个有效 line_item 的 product_id 对应的 metafields
-        JSONArray lineItems = order.getJSONArray("line_items");
-        if (lineItems == null || lineItems.isEmpty()) {
-            return;
-        }
         Map<String, String> firstMetafields = null;
-        for (int i = 0; i < lineItems.size(); i++) {
-            JSONObject lineItem = lineItems.getJSONObject(i);
-            if (lineItem == null) continue;
+        for (JSONObject lineItem : lineItems) {
             String pid = lineItem.getStr("product_id");
             if (StrUtil.isNotBlank(pid) && productMetafieldsMap.containsKey(pid)) {
                 firstMetafields = productMetafieldsMap.get(pid);
@@ -975,22 +989,18 @@ public class ThirdPartyWebsiteService extends BaseDataRangeService<ThirdPartyWeb
         }
     }
 
-    private List<TemporaryOrderItemInfoRequest> buildItemInfos(JSONObject order, String moneyKey, SystemUserDto owner,
+    private List<TemporaryOrderItemInfoRequest> buildItemInfos(List<JSONObject> lineItems, String moneyKey, SystemUserDto owner,
                                                                 Map<String, Map<String, String>> productMetafieldsMap,
                                                                 boolean abandonedCheckout) {
-        JSONArray lineItems = order.getJSONArray("line_items");
-        if (lineItems == null || lineItems.isEmpty()) {
+        if (lineItems.isEmpty()) {
             return List.of();
         }
 
         List<String> skuCodes = new ArrayList<>();
-        for (int i = 0; i < lineItems.size(); i++) {
-            JSONObject lineItem = lineItems.getJSONObject(i);
-            if (lineItem != null) {
-                String code = resolveSkuCode(lineItem, productMetafieldsMap, abandonedCheckout);
-                if (StrUtil.isNotBlank(code)) {
-                    skuCodes.add(code.trim());
-                }
+        for (JSONObject lineItem : lineItems) {
+            String code = resolveSkuCode(lineItem, productMetafieldsMap, abandonedCheckout);
+            if (StrUtil.isNotBlank(code)) {
+                skuCodes.add(code.trim());
             }
         }
 
@@ -1006,12 +1016,7 @@ public class ThirdPartyWebsiteService extends BaseDataRangeService<ThirdPartyWeb
         }
 
         List<TemporaryOrderItemInfoRequest> items = new ArrayList<>(lineItems.size());
-        for (int i = 0; i < lineItems.size(); i++) {
-            JSONObject lineItem = lineItems.getJSONObject(i);
-            if (lineItem == null) {
-                continue;
-            }
-
+        for (JSONObject lineItem : lineItems) {
             TemporaryOrderItemInfoRequest item = new TemporaryOrderItemInfoRequest();
             item.setSpuId("0");
             item.setProductId("0");
@@ -1019,12 +1024,7 @@ public class ThirdPartyWebsiteService extends BaseDataRangeService<ThirdPartyWeb
             item.setSpecTitle(StrUtil.blankToDefault(lineItem.getStr("attribute"), ""));
             item.setImage(StrUtil.blankToDefault(lineItem.getStr("image_url"), ""));
 
-            JSONObject priceSet = lineItem.getJSONObject("price_set");
-            if (priceSet != null) {
-                item.setSellPrice(extractAmountFromMoneySet(priceSet, moneyKey));
-            } else {
-                item.setSellPrice(parseBigDecimal(lineItem.getStr("price")));
-            }
+            item.setSellPrice(extractMoneyAmount(lineItem, "price_set", moneyKey, "price"));
 
             item.setOriginPrice(BigDecimal.ZERO);
             item.setCostPrice(BigDecimal.ZERO);
@@ -1231,22 +1231,24 @@ public class ThirdPartyWebsiteService extends BaseDataRangeService<ThirdPartyWeb
      * 从订单的 _set 字段中提取指定币种的金额，fallback 到顶层字段
      */
     private BigDecimal extractMoneyAmount(JSONObject order, String setField, String moneyKey, String fallbackField) {
+        return Objects.requireNonNullElse(readMoneyAmount(order, setField, moneyKey, fallbackField), BigDecimal.ZERO);
+    }
+
+    private BigDecimal readMoneyAmount(JSONObject order, String setField, String moneyKey, String fallbackField) {
         JSONObject priceSet = order.getJSONObject(setField);
-        if (priceSet != null) {
-            return extractAmountFromMoneySet(priceSet, moneyKey);
-        }
-        return parseBigDecimal(order.getStr(fallbackField));
+        return priceSet == null ? parseBigDecimalOrNull(order.getStr(fallbackField)) : readMoneySetAmount(priceSet, moneyKey);
     }
 
     /**
      * 从 money_set JSON（含 shop_money / presentment_money）中提取 amount
      */
     private BigDecimal extractAmountFromMoneySet(JSONObject moneySet, String moneyKey) {
+        return Objects.requireNonNullElse(readMoneySetAmount(moneySet, moneyKey), BigDecimal.ZERO);
+    }
+
+    private BigDecimal readMoneySetAmount(JSONObject moneySet, String moneyKey) {
         JSONObject money = moneySet.getJSONObject(moneyKey);
-        if (money != null) {
-            return parseBigDecimal(money.getStr("amount"));
-        }
-        return BigDecimal.ZERO;
+        return money == null ? null : parseBigDecimalOrNull(money.getStr("amount"));
     }
 
     /**
@@ -1284,14 +1286,14 @@ public class ThirdPartyWebsiteService extends BaseDataRangeService<ThirdPartyWeb
         }
     }
 
-    private BigDecimal parseBigDecimal(String value) {
+    private BigDecimal parseBigDecimalOrNull(String value) {
         if (StrUtil.isBlank(value)) {
-            return BigDecimal.ZERO;
+            return null;
         }
         try {
             return new BigDecimal(value);
         } catch (NumberFormatException e) {
-            return BigDecimal.ZERO;
+            return null;
         }
     }
 }
